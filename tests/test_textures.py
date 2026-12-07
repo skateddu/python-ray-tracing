@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from raytracer.color import to_srgb
 from raytracer.textures import CheckerTexture, ImageTexture, SolidColor, wrap_texture
 from raytracer.vec3 import vec3
 
@@ -93,6 +94,16 @@ class TestImageTexture:
         # Should not raise for out-of-range UV
         result = texture.value(u=-0.5, v=2.0, point=vec3(0, 0, 0))
         assert len(result) == 3
+
+
+    def test_srgb_pixels_round_trip_through_output_encoding(self, tmp_path) -> None:
+        from PIL import Image
+
+        for level in (0, 5, 128, 255):  # 5 falls in the linear segment
+            path = tmp_path / f"gray_{level}.png"
+            Image.new("RGB", (1, 1), (level, level, level)).save(path)
+            linear = ImageTexture(path=path).value(u=0.5, v=0.5, point=vec3(0, 0, 0))
+            np.testing.assert_allclose(to_srgb(linear) * 255.0, level, atol=1e-3)
 
 
 class TestWrapTexture:

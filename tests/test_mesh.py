@@ -120,6 +120,25 @@ f 1/1/1 2/2/1 3/3/1
         assert len(face_uvs) == 1
 
 
+    def test_negative_indices_are_relative_to_current_position(self, tmp_path) -> None:
+        content = """\
+v 0.0 0.0 0.0
+v 1.0 0.0 0.0
+v 0.0 1.0 0.0
+vt 0.0 0.0
+vt 1.0 0.0
+vt 0.0 1.0
+f -3/-3 -2/-2 -1/-1
+v 5.0 0.0 0.0
+f -3 -2 -1
+"""
+        path = tmp_path / "negative.obj"
+        path.write_text(content)
+        _, faces, _, face_uvs = load_obj(path)
+        assert faces == [[0, 1, 2], [1, 2, 3]]
+        assert face_uvs == [[0, 1, 2]]
+
+
 class TestTriangleMesh:
     def test_creates_mesh_from_obj(self, triangle_obj) -> None:
         material = Lambertian(albedo=vec3(0.5, 0.5, 0.5))
@@ -181,3 +200,21 @@ class TestTriangleMesh:
 
         with pytest.raises(ValueError, match="no valid triangles"):
             TriangleMesh(path=path, material=material)
+
+    def test_degenerate_triangles_are_skipped(self, tmp_path) -> None:
+        path = tmp_path / "degenerate.obj"
+        path.write_text("v 0 0 0\nv 1 0 0\nv 2 0 0\nv 0 1 0\nf 1 2 3\nf 1 1 2\nf 1 2 4\n")
+        mesh = TriangleMesh(path=path, material=Lambertian(albedo=vec3(0.5, 0.5, 0.5)))
+
+        assert mesh.triangle_count == 1
+        ray = Ray(origin=vec3(0.2, 0.2, 1), direction=vec3(0, 0, -1))
+        record = mesh.hit(ray=ray, t_min=0.001, t_max=float("inf"))
+        assert record is not None
+        assert np.all(np.isfinite(record.normal))
+
+    def test_only_degenerate_triangles_raises_value_error(self, tmp_path) -> None:
+        path = tmp_path / "all_degenerate.obj"
+        path.write_text("v 0 0 0\nv 1 0 0\nv 2 0 0\nf 1 2 3\n")
+
+        with pytest.raises(ValueError, match="no valid triangles"):
+            TriangleMesh(path=path, material=Lambertian(albedo=vec3(0.5, 0.5, 0.5)))

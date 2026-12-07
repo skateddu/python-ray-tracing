@@ -37,7 +37,7 @@ def save_ppm(image_array: np.ndarray, path: str | Path) -> None:
     height, width, _ = image_array.shape
 
     with open(file=path, mode="w") as file:
-        file.write(s=f"P3\n{width} {height}\n255\n")
+        file.write(f"P3\n{width} {height}\n255\n")
         for row in image_array:
             for r, g, b in row:
-                file.write(s=f"{r} {g} {b}\n")
+                file.write(f"{r} {g} {b}\n")

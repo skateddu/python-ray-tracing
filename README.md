@@ -124,7 +124,7 @@ uv run raytracer render \
 | `--width`    | `480`                | Image width in pixels              |
 | `--spp`      | `25`                 | Samples per pixel (antialiasing)   |
 | `--depth`    | `15`                 | Max ray bounce depth               |
-| `--output`   | `data/<scene>.png`   | Output file path                   |
+| `--output`   | `data/<scene>.png`   | Output file path (`.ppm` writes PPM, otherwise PNG) |
 | `--no-bvh`   | BVH enabled          | Disable BVH acceleration           |
 | `--numba`    | disabled             | Enable Numba JIT (before `render`) |
 | `--workers`  | `1`                  | Worker processes for parallel rendering |

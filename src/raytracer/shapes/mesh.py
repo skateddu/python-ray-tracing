@@ -11,9 +11,29 @@ from raytracer.bvh import BVHNode
 from raytracer.hit import HitRecord
 from raytracer.ray import Ray
 from raytracer.shapes.triangle import Triangle
-from raytracer.vec3 import Vec3, vec3
+from raytracer.vec3 import Vec3, cross, length_squared, vec3
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_obj_index(token: str, count: int) -> int:
+    """Convert an OBJ index to a 0-based index.
+
+    Parameters
+    ----------
+    token : str
+        Index as written in the file: 1-based if positive, relative to the
+        most recently defined element if negative (-1 = last).
+    count : int
+        Number of elements defined so far.
+
+    Returns
+    -------
+    int
+        0-based index.
+    """
+    index = int(token)
+    return count + index if index < 0 else index - 1
 
 
 def load_obj(
@@ -65,9 +85,9 @@ def load_obj(
                     uv_indices = []
                     for token in parts[1:]:
                         indices = token.split("/")
-                        vert_indices.append(int(indices[0]) - 1)
+                        vert_indices.append(_resolve_obj_index(indices[0], len(vertices)))
                         if len(indices) >= 2 and indices[1]:
-                            uv_indices.append(int(indices[1]) - 1)
+                            uv_indices.append(_resolve_obj_index(indices[1], len(tex_coords)))
 
                     # Fan triangulation for polygons with > 3 vertices
                     for i in range(1, len(vert_indices) - 1):
@@ -82,6 +102,8 @@ def load_obj(
 
 class TriangleMesh(Hittable):
     """A mesh of triangles loaded from an OBJ file, accelerated with BVH.
+
+    Degenerate (zero-area) triangles have no normal and are skipped.
 
     Attributes
     ----------
@@ -118,6 +140,7 @@ class TriangleMesh(Hittable):
         has_uvs = len(face_uv_indices) == len(faces) and len(tex_coords) > 0
 
         triangles: list[Triangle] = []
+        skipped_count = 0
         uv_iter = face_uv_indices if has_uvs else [None] * len(faces)
 
         for (i0, i1, i2), uv_face in zip(faces, uv_iter):
@@ -127,6 +150,12 @@ class TriangleMesh(Hittable):
                 if offset is not None:
                     v = v + offset
                 transformed.append(v)
+
+            edge1 = transformed[1] - transformed[0]
+            edge2 = transformed[2] - transformed[0]
+            if length_squared(v=cross(a=edge1, b=edge2)) == 0.0:
+                skipped_count += 1
+                continue
 
             uvs = None
             if uv_face is not None:
@@ -142,6 +171,9 @@ class TriangleMesh(Hittable):
                     uvs=uvs,
                 )
             )
+
+        if skipped_count:
+            logger.warning("Skipped %d degenerate triangle(s) in %s", skipped_count, path)
 
         if not triangles:
             raise ValueError(f"OBJ file {path!r} contains no valid triangles")

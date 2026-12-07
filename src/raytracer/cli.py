@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from raytracer.logger import LOGGER_NAME, setup_logging
-from raytracer.utils import save_png
+from raytracer.utils import save_png, save_ppm
 
 logger = logging.getLogger(name=f"{LOGGER_NAME}.cli")
 
@@ -36,7 +36,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command")
 
-    render_parser = subparsers.add_parser("render", help="Render a scene to PNG")
+    render_parser = subparsers.add_parser("render", help="Render a scene to PNG or PPM")
     render_parser.add_argument(
         "--scene",
         type=str,
@@ -65,7 +65,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output",
         type=str,
         default=None,
-        help="Output file path (default: data/<scene>.png)",
+        help="Output file path; a .ppm extension writes PPM (default: data/<scene>.png)",
     )
     render_parser.add_argument(
         "--no-bvh",
@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> None:
             logger.info("Building BVH for %d objects...", len(world.objects))
             world = BVHNode(objects=world.objects)
 
-        image_height = int(args.width / camera.aspect_ratio)
+        image_height = max(1, int(args.width / camera.aspect_ratio))
 
         image = render(
             camera=camera,
@@ -145,7 +145,8 @@ def main(argv: list[str] | None = None) -> None:
         OUTPUT_DIR.mkdir(exist_ok=True)
         output_path = Path(args.output) if args.output else OUTPUT_DIR / f"{args.scene}.png"
 
-        save_png(image_array=image, path=output_path)
+        save_image = save_ppm if output_path.suffix.lower() == ".ppm" else save_png
+        save_image(image_array=image, path=output_path)
         logger.info("Saved render to %s", output_path)
 
 

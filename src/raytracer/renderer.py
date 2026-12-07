@@ -118,8 +118,8 @@ def _sample_pixel(
     accumulated_color = vec3(x=0.0, y=0.0, z=0.0)
 
     for _ in range(samples_per_pixel):
-        viewport_u = (col + rng.random()) / (image_width - 1)
-        viewport_v = (image_height - 1 - row + rng.random()) / (image_height - 1)
+        viewport_u = (col + rng.random()) / image_width
+        viewport_v = (image_height - 1 - row + rng.random()) / image_height
         sample_ray = camera.get_ray(viewport_u, viewport_v, rng)
         accumulated_color += ray_color(
             ray=sample_ray,

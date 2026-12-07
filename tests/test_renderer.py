@@ -1,6 +1,7 @@
 """Tests for the renderer and camera modules."""
 
 import numpy as np
+import pytest
 
 from raytracer.camera import Camera
 from raytracer.hit import HittableList
@@ -130,3 +131,46 @@ class TestRender:
         first = _render()
         second = _render()
         np.testing.assert_array_equal(first, second)
+
+    @pytest.mark.parametrize(("width", "height"), [(1, 1), (1, 3), (3, 1)])
+    def test_render_single_pixel_dimensions(self, width: int, height: int) -> None:
+        camera = Camera(
+            lookfrom=vec3(0, 0, 0),
+            lookat=vec3(0, 0, -1),
+            vup=vec3(0, 1, 0),
+            vertical_fov=90.0,
+            aspect_ratio=width / height,
+        )
+        image = render(
+            camera=camera,
+            world=HittableList(),
+            image_width=width,
+            image_height=height,
+            samples_per_pixel=1,
+        )
+        assert image.shape == (height, width, 3)
+
+    def test_samples_stay_inside_viewport(self) -> None:
+        class RecordingCamera(Camera):
+            def get_ray(self, viewport_u, viewport_v, rng=None):
+                samples.append((viewport_u, viewport_v))
+                return super().get_ray(viewport_u, viewport_v, rng)
+
+        samples: list[tuple[float, float]] = []
+        camera = RecordingCamera(
+            lookfrom=vec3(0, 0, 0),
+            lookat=vec3(0, 0, -1),
+            vup=vec3(0, 1, 0),
+            vertical_fov=90.0,
+            aspect_ratio=1.0,
+        )
+        render(
+            camera=camera,
+            world=HittableList(),
+            image_width=4,
+            image_height=4,
+            samples_per_pixel=20,
+            rng=np.random.default_rng(0),
+        )
+        assert np.min(samples) >= 0.0
+        assert np.max(samples) <= 1.0

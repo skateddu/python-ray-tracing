@@ -151,17 +151,18 @@ class HittableList(Hittable):
         return closest_record
 
     def bounding_box(self) -> AABB | None:
-        """Return the bounding box enclosing all bounded objects.
+        """Return the bounding box enclosing all objects.
 
         Returns
         -------
         AABB | None
-            Combined bounding box, or None if no bounded objects exist.
+            Combined bounding box, or None if the list is empty or contains
+            any unbounded object (which no finite box could enclose).
         """
         result: AABB | None = None
         for obj in self.objects:
             box = obj.bounding_box()
             if box is None:
-                continue
+                return None
             result = box if result is None else AABB.surrounding_box(box_a=result, box_b=box)
         return result
