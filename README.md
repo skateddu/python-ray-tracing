@@ -66,7 +66,8 @@ python-ray-tracing/
 │   ├── shape_gallery.py     # All primitives: sphere, cylinder, cube, tetrahedron, plane
 │   ├── three_spheres.py     # Diffuse, metal, glass on checker ground
 │   ├── cornell_box.py       # Cornell box with two cubes + ceiling light panel
-│   └── random_spheres.py    # 400+ spheres (RTIOW finale)
+│   ├── random_spheres.py    # 400+ spheres (RTIOW finale)
+│   └── mesh_gallery.py      # OBJ mesh: flat, smooth and metal
 ├── tests/                   # Unit tests (pytest)
 ├── notebooks/               # Interactive tutorial
 ├── assets/                  # Static resources (README images)
@@ -168,6 +169,7 @@ save_png(image_array=image, path="data/my_render.png")
 | `three_spheres` | Three material types on checker ground: diffuse, metal, glass |
 | `cornell_box`   | Cornell box with colored walls, ceiling light panel, and two cubes (try `--backend compiled --spp 500`) |
 | `random_spheres`| 400+ random spheres (RTIOW finale scene, uses DOF)      |
+| `mesh_gallery`  | One OBJ mesh three times: flat faces, smooth shading, gold metal (try `--backend compiled --spp 200`) |
 
 ## Architecture
 
@@ -218,7 +220,7 @@ mesh = TriangleMesh("model.obj", material=metal)
 faceted = TriangleMesh("model.obj", material=metal, smooth=False)
 ```
 
-Files without normals are rendered with flat faces.
+Files without normals are rendered with flat faces. The `mesh_gallery` scene shows both versions side by side.
 
 ## Compiled Backend
 
