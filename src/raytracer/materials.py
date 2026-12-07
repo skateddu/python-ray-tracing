@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from raytracer import shading
 from raytracer.base import Material
 from raytracer.hit import HitRecord
 from raytracer.jit import select
@@ -23,6 +24,17 @@ from raytracer.vec3 import (
     refract,
     vec3,
 )
+
+_keep_on_side = select("keep_on_side", shading.keep_on_side)
+_diffuse_pdf = select("diffuse_pdf", shading.diffuse_pdf)
+
+
+def _fix_side(direction: Vec3, record: HitRecord, side: float = 1.0) -> Vec3:
+    """Keep a scattered direction on one side of a surface with interpolated normals."""
+    if not record.has_smooth_normal:
+        return direction
+    x, y, z = _keep_on_side(direction, record.geometric_normal, side)
+    return vec3(x=x, y=y, z=z)
 
 
 class Lambertian(Material):
@@ -53,6 +65,7 @@ class Lambertian(Material):
         # Catch degenerate scatter direction (random vector opposite to normal)
         if is_near_zero(v=scatter_direction):
             scatter_direction = record.normal
+        scatter_direction = _fix_side(direction=scatter_direction, record=record)
 
         scattered_ray = Ray(origin=record.point, direction=scatter_direction)
         attenuation = self.texture.value(u=record.u, v=record.v, point=record.point)
@@ -60,6 +73,8 @@ class Lambertian(Material):
 
     def scattering_pdf(self, record: HitRecord, direction: Vec3) -> float:
         """Return the cosine-weighted density ``cos(theta) / pi``."""
+        if record.has_smooth_normal:
+            return _diffuse_pdf(direction, record.normal, record.geometric_normal)
         cosine = dot(a=record.normal, b=direction) / length(v=direction)
         return max(0.0, cosine) / math.pi
 
@@ -90,6 +105,7 @@ class Metal(Material):
         reflected_direction = reflect(
             v=normalize(v=ray_in.direction), n=record.normal
         )
+        reflected_direction = _fix_side(direction=reflected_direction, record=record)
 
         if self.fuzz > 0.0:
             fuzz_offset = self.fuzz * random_in_unit_sphere(rng)
@@ -98,7 +114,7 @@ class Metal(Material):
         scattered_ray = Ray(origin=record.point, direction=reflected_direction)
 
         # Absorb rays that scatter below the surface
-        is_above_surface = dot(a=scattered_ray.direction, b=record.normal) > 0.0
+        is_above_surface = dot(a=scattered_ray.direction, b=record.geometric_normal) > 0.0
         if not is_above_surface:
             return None
 
@@ -149,12 +165,14 @@ class Dielectric(Material):
 
         if is_total_internal_reflection or is_schlick_reflection:
             out_direction = reflect(v=unit_direction, n=record.normal)
+            out_direction = _fix_side(direction=out_direction, record=record)
         else:
             out_direction = refract(
                 uv=unit_direction,
                 n=record.normal,
                 etai_over_etat=refraction_ratio,
             )
+            out_direction = _fix_side(direction=out_direction, record=record, side=-1.0)
 
         scattered_ray = Ray(origin=record.point, direction=out_direction)
         return (white_attenuation, scattered_ray)

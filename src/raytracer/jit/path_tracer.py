@@ -12,8 +12,8 @@ every small array is a heap allocation. With many threads those allocations
 share cache lines and slow each other down.
 
 Numba's disk cache only tracks changes to the file defining a function. After
-editing ``kernels.py``, ``sampling.py`` or ``uv.py``, clear ``__pycache__`` so
-this module is recompiled too.
+editing ``kernels.py``, ``sampling.py``, ``shading.py`` or ``uv.py``, clear
+``__pycache__`` so this module is recompiled too.
 """
 
 import math
@@ -35,12 +35,15 @@ from raytracer.jit.kernels import (
     cube_uv,
     cube_visible_area,
     cylinder_intersect,
+    diffuse_pdf,
     dot,
+    keep_on_side,
     linear_to_srgb_value,
     plane_intersect_t,
     plane_uv,
     power_heuristic,
     schlick_reflectance,
+    smooth_normal,
     sphere_direction_pdf,
     sphere_intersect_t,
     sphere_sample_direction,
@@ -222,13 +225,14 @@ def closest_hit(
 @njit(cache=True)
 def surface_at(
     scene: SceneData, shape: int, t: float, origin: Vector, direction: Vector
-) -> tuple[Vector, float, float]:
-    """Compute outward normal and texture coordinates of a hit.
+) -> tuple[Vector, Vector, float, float]:
+    """Compute outward normals and texture coordinates of a hit.
 
     Returns
     -------
-    tuple[Vector, float, float]
-        ``(outward_normal, u, v)``.
+    tuple[Vector, Vector, float, float]
+        ``(geometric_normal, shading_normal, u, v)``. The two normals differ
+        only on smooth triangles.
     """
     kind = scene.shape_kind[shape]
     p = scene.shape_params[shape]
@@ -238,19 +242,25 @@ def surface_at(
         nx, ny, nz = (x - p[0]) / p[3], (y - p[1]) / p[3], (z - p[2]) / p[3]
         theta = math.acos(max(-1.0, min(1.0, -ny)))
         phi = math.atan2(-nz, nx) + math.pi
-        return (nx, ny, nz), phi / (2.0 * math.pi), theta / math.pi
+        normal = (nx, ny, nz)
+        return normal, normal, phi / (2.0 * math.pi), theta / math.pi
 
     if kind == SHAPE_PLANE:
         point = point_at(origin, direction, t)
         u, v = plane_uv(point, p[0:3], p[6:9], p[9:12], p[12])
-        return (p[3], p[4], p[5]), u, v
+        normal = (p[3], p[4], p[5])
+        return normal, normal, u, v
 
     if kind == SHAPE_TRIANGLE:
         _, b1, b2 = triangle_intersect(origin, direction, p[0:3], p[3:6], p[6:9], T_MIN, np.inf)
         b0 = 1.0 - b1 - b2
         u = b0 * p[12] + b1 * p[14] + b2 * p[16]
         v = b0 * p[13] + b1 * p[15] + b2 * p[17]
-        return (p[9], p[10], p[11]), u, v
+        normal = (p[9], p[10], p[11])
+        if p[18] == 0.0 and p[19] == 0.0 and p[20] == 0.0:
+            return normal, normal, u, v  # flat shading
+        shading_normal = smooth_normal(p[18:21], p[21:24], p[24:27], b1, b2, normal, direction)
+        return normal, shading_normal, u, v
 
     if kind == SHAPE_CUBE:
         _, axis = cube_intersect(origin, direction, p[0:3], p[3:6], T_MIN, np.inf)
@@ -263,12 +273,13 @@ def surface_at(
             side if axis == 2 else 0.0,
         )
         u, v = cube_uv(point_at(origin, direction, t), p[0:3], p[3:6], axis, side)
-        return normal, u, v
+        return normal, normal, u, v
 
     _, nx, ny, nz, u, v = cylinder_intersect(
         origin, direction, p[0:3], p[3:6], p[6:9], p[9:12], p[12], p[13], p[14], T_MIN, np.inf
     )
-    return (nx, ny, nz), u, v
+    normal = (nx, ny, nz)
+    return normal, normal, u, v
 
 
 # ---------------------------------------------------------------------------
@@ -320,7 +331,11 @@ def scatter_diffuse(normal: Vector) -> Vector:
 
 @njit(cache=True)
 def scatter_dielectric(
-    direction: Vector, normal: Vector, is_front_face: bool, index_of_refraction: float
+    direction: Vector,
+    normal: Vector,
+    geometric_normal: Vector,
+    is_front_face: bool,
+    index_of_refraction: float,
 ) -> Vector:
     """Reflect or refract a ray at a glass surface (Snell + Schlick)."""
     ratio = 1.0 / index_of_refraction if is_front_face else index_of_refraction
@@ -328,12 +343,13 @@ def scatter_dielectric(
     cos_theta = min(-dot(unit_direction, normal), 1.0)
     sin_theta = math.sqrt(1.0 - cos_theta * cos_theta)
     if ratio * sin_theta > 1.0 or schlick_reflectance(cos_theta, ratio) > np.random.random():
-        return mirror(unit_direction, normal)
+        return keep_on_side(mirror(unit_direction, normal), geometric_normal, 1.0)
 
     x, y, z = add_scaled(unit_direction, normal, cos_theta)
     perpendicular = (ratio * x, ratio * y, ratio * z)
     parallel = -math.sqrt(abs(1.0 - dot(perpendicular, perpendicular)))
-    return add_scaled(perpendicular, normal, parallel)
+    refracted = add_scaled(perpendicular, normal, parallel)
+    return keep_on_side(refracted, geometric_normal, -1.0)
 
 
 @njit(cache=True)
@@ -366,12 +382,14 @@ def light_direction_pdf(
 
 
 @njit(cache=True)
-def direct_light(scene: SceneData, point: Vector, normal: Vector, stack: np.ndarray) -> Vector:
+def direct_light(
+    scene: SceneData, point: Vector, normal: Vector, geometric_normal: Vector, stack: np.ndarray
+) -> Vector:
     """Estimate the light reaching a white diffuse surface from one random light."""
     black = (0.0, 0.0, 0.0)
     light = scene.light_shapes[int(np.random.random() * len(scene.light_shapes))]
     direction = sample_light_direction(scene, light, point)
-    scatter_pdf = dot(direction, normal) / math.pi
+    scatter_pdf = diffuse_pdf(direction, normal, geometric_normal)
     if scatter_pdf <= 0.0:
         return black
 
@@ -379,7 +397,7 @@ def direct_light(scene: SceneData, point: Vector, normal: Vector, stack: np.ndar
     if shape != light:
         return black  # in shadow
 
-    light_normal, u, v = surface_at(scene, light, t, point, direction)
+    light_normal, _, u, v = surface_at(scene, light, t, point, direction)
     light_pdf = light_direction_pdf(scene, light, t, light_normal, point, direction)
     if light_pdf <= 0.0:
         return black
@@ -420,9 +438,14 @@ def trace_path(
             return add_scaled(radiance, multiply(throughput, sky), 1.0)
 
         point = point_at(origin, direction, t)
-        normal, u, v = surface_at(scene, shape, t, origin, direction)
-        is_front_face = dot(direction, normal) < 0.0
+        geometric_normal, normal, u, v = surface_at(scene, shape, t, origin, direction)
+        is_front_face = dot(direction, geometric_normal) < 0.0
         if not is_front_face:
+            geometric_normal = (
+                -geometric_normal[0],
+                -geometric_normal[1],
+                -geometric_normal[2],
+            )
             normal = (-normal[0], -normal[1], -normal[2])
 
         material = scene.shape_material[shape]
@@ -434,7 +457,11 @@ def trace_path(
 
         if kind == MATERIAL_DIELECTRIC:
             direction = scatter_dielectric(
-                direction, normal, is_front_face, scene.material_param[material]
+                direction,
+                normal,
+                geometric_normal,
+                is_front_face,
+                scene.material_param[material],
             )
             origin = point
             scatter_pdf = 0.0
@@ -444,25 +471,27 @@ def trace_path(
         if kind == MATERIAL_LIGHT:
             weight = 1.0
             if scatter_pdf > 0.0 and scene.shape_is_light[shape]:
-                light_pdf = light_direction_pdf(scene, shape, t, normal, origin, direction)
+                light_pdf = light_direction_pdf(
+                    scene, shape, t, geometric_normal, origin, direction
+                )
                 weight = power_heuristic(scatter_pdf, light_pdf)
             return add_scaled(radiance, multiply(throughput, color), weight)
 
         throughput = multiply(throughput, color)
         scatter_pdf = 0.0
         if kind == MATERIAL_LAMBERTIAN:
-            direction = scatter_diffuse(normal)
+            direction = keep_on_side(scatter_diffuse(normal), geometric_normal, 1.0)
             # The light counts as the next vertex, so it must fit in max_depth
             if len(scene.light_shapes) > 0 and bounce + 1 < max_depth:
-                incoming = direct_light(scene, point, normal, stack)
+                incoming = direct_light(scene, point, normal, geometric_normal, stack)
                 radiance = add_scaled(radiance, multiply(throughput, incoming), 1.0)
-                scatter_pdf = max(0.0, dot(unit(direction), normal)) / math.pi
+                scatter_pdf = diffuse_pdf(direction, normal, geometric_normal)
         else:  # MATERIAL_METAL
-            direction = mirror(unit(direction), normal)
+            direction = keep_on_side(mirror(unit(direction), normal), geometric_normal, 1.0)
             fuzz = scene.material_param[material]
             if fuzz > 0.0:
                 direction = add_scaled(direction, random_in_unit_sphere(), fuzz)
-            if dot(direction, normal) <= 0.0:
+            if dot(direction, geometric_normal) <= 0.0:
                 break  # absorbed
 
         origin = point

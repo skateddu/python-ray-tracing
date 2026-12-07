@@ -33,7 +33,7 @@ SHAPE_SPHERE, SHAPE_PLANE, SHAPE_TRIANGLE, SHAPE_CUBE, SHAPE_CYLINDER = range(5)
 ) = range(5)
 TEXTURE_SOLID, TEXTURE_CHECKER, TEXTURE_IMAGE = range(3)
 
-SHAPE_PARAM_COUNT = 18
+SHAPE_PARAM_COUNT = 27
 LEAF_SIZE = 2
 
 # Barycentric coordinates double as UVs when a triangle has none
@@ -52,7 +52,8 @@ class SceneData(NamedTuple):
         Geometry per shape, shape (n, SHAPE_PARAM_COUNT). Columns in use:
         sphere ``center(3) radius``;
         plane ``point(3) normal(3) u_axis(3) v_axis(3) tile_size``;
-        triangle ``v0(3) v1(3) v2(3) normal(3) uv0(2) uv1(2) uv2(2)``;
+        triangle ``v0(3) v1(3) v2(3) normal(3) uv0(2) uv1(2) uv2(2) n0(3) n1(3) n2(3)``,
+        where the vertex normals ``n0``, ``n1``, ``n2`` are zero for flat shading;
         cube ``min(3) max(3)``;
         cylinder ``center(3) axis(3) u_axis(3) v_axis(3) radius half_height height``.
     shape_material : np.ndarray
@@ -137,7 +138,8 @@ def _encode_shape(shape: Hittable) -> tuple[int, np.ndarray]:
     elif type(shape) is Triangle:
         uvs = shape.uvs if shape.uvs is not None else _BARYCENTRIC_UVS
         kind = SHAPE_TRIANGLE
-        values = (shape.v0, shape.v1, shape.v2, shape._face_normal, *uvs)
+        normals = shape.normals if shape.normals is not None else (np.zeros(3),) * 3
+        values = (shape.v0, shape.v1, shape.v2, shape._face_normal, *uvs, *normals)
     elif type(shape) is Cube:
         kind, values = SHAPE_CUBE, (shape.minimum, shape.maximum)
     elif type(shape) is Cylinder:

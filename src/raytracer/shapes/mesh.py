@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import NamedTuple
 
 from raytracer.aabb import AABB
 from raytracer.base import Hittable, Material
@@ -36,14 +37,39 @@ def _resolve_obj_index(token: str, count: int) -> int:
     return count + index if index < 0 else index - 1
 
 
-def load_obj(
-    path: str | Path,
-) -> tuple[list[Vec3], list[list[int]], list[tuple[float, float]], list[list[int]]]:
-    """Parse a Wavefront OBJ file into vertices, faces, and texture coordinates.
+class ObjData(NamedTuple):
+    """Contents of a Wavefront OBJ file, with 0-based indices.
 
-    Supports vertex positions (v), texture coordinates (vt), and face
-    definitions (f) with optional texture indices. Polygons with more
-    than 3 vertices are triangulated using fan decomposition.
+    Attributes
+    ----------
+    vertices : list[Vec3]
+        Vertex positions.
+    faces : list[list[int]]
+        Vertex index triples.
+    tex_coords : list[tuple[float, float]]
+        Texture coordinates (empty if none in file).
+    face_uv_indices : list[list[int]]
+        Texture index triples of the faces that have them.
+    normals : list[Vec3]
+        Vertex normals (empty if none in file).
+    face_normal_indices : list[list[int] | None]
+        Normal index triple of each face, or None if the face has no normals.
+    """
+
+    vertices: list[Vec3]
+    faces: list[list[int]]
+    tex_coords: list[tuple[float, float]]
+    face_uv_indices: list[list[int]]
+    normals: list[Vec3]
+    face_normal_indices: list[list[int] | None]
+
+
+def parse_obj(path: str | Path) -> ObjData:
+    """Parse a Wavefront OBJ file.
+
+    Supports vertex positions (v), texture coordinates (vt), normals (vn) and
+    face definitions (f) with optional texture and normal indices. Polygons
+    with more than 3 vertices are triangulated using fan decomposition.
 
     Parameters
     ----------
@@ -52,21 +78,12 @@ def load_obj(
 
     Returns
     -------
-    tuple
-        (vertices, faces, tex_coords, face_uv_indices) where:
-        - vertices: list of Vec3 positions
-        - faces: list of [i0, i1, i2] vertex index triples (0-based)
-        - tex_coords: list of (u, v) pairs (empty if none in file)
-        - face_uv_indices: list of [ti0, ti1, ti2] texture index triples
-          (empty if none in file)
+    ObjData
+        Geometry of the file.
     """
-    path = Path(path)
-    vertices: list[Vec3] = []
-    tex_coords: list[tuple[float, float]] = []
-    faces: list[list[int]] = []
-    face_uv_indices: list[list[int]] = []
+    data = ObjData([], [], [], [], [], [])
 
-    with path.open() as f:
+    with Path(path).open() as f:
         for raw_line in f:
             line = raw_line.strip()
             if not line or line.startswith("#"):
@@ -76,28 +93,63 @@ def load_obj(
             match parts[0]:
                 case "v":
                     x, y, z = float(parts[1]), float(parts[2]), float(parts[3])
-                    vertices.append(vec3(x=x, y=y, z=z))
+                    data.vertices.append(vec3(x=x, y=y, z=z))
                 case "vt":
                     u, v = float(parts[1]), float(parts[2])
-                    tex_coords.append((u, v))
+                    data.tex_coords.append((u, v))
+                case "vn":
+                    x, y, z = float(parts[1]), float(parts[2]), float(parts[3])
+                    data.normals.append(vec3(x=x, y=y, z=z))
                 case "f":
                     vert_indices = []
                     uv_indices = []
+                    normal_indices = []
                     for token in parts[1:]:
                         indices = token.split("/")
-                        vert_indices.append(_resolve_obj_index(indices[0], len(vertices)))
+                        vert_indices.append(_resolve_obj_index(indices[0], len(data.vertices)))
                         if len(indices) >= 2 and indices[1]:
-                            uv_indices.append(_resolve_obj_index(indices[1], len(tex_coords)))
-
-                    # Fan triangulation for polygons with > 3 vertices
-                    for i in range(1, len(vert_indices) - 1):
-                        faces.append([vert_indices[0], vert_indices[i], vert_indices[i + 1]])
-                        if len(uv_indices) == len(vert_indices):
-                            face_uv_indices.append(
-                                [uv_indices[0], uv_indices[i], uv_indices[i + 1]]
+                            uv_indices.append(
+                                _resolve_obj_index(indices[1], len(data.tex_coords))
+                            )
+                        if len(indices) >= 3 and indices[2]:
+                            normal_indices.append(
+                                _resolve_obj_index(indices[2], len(data.normals))
                             )
 
-    return vertices, faces, tex_coords, face_uv_indices
+                    # Fan triangulation for polygons with > 3 vertices
+                    has_uvs = len(uv_indices) == len(vert_indices)
+                    has_normals = len(normal_indices) == len(vert_indices)
+                    for i in range(1, len(vert_indices) - 1):
+                        corners = (0, i, i + 1)
+                        data.faces.append([vert_indices[c] for c in corners])
+                        if has_uvs:
+                            data.face_uv_indices.append([uv_indices[c] for c in corners])
+                        data.face_normal_indices.append(
+                            [normal_indices[c] for c in corners] if has_normals else None
+                        )
+
+    return data
+
+
+def load_obj(
+    path: str | Path,
+) -> tuple[list[Vec3], list[list[int]], list[tuple[float, float]], list[list[int]]]:
+    """Load vertices, faces and texture coordinates from a Wavefront OBJ file.
+
+    Use ``parse_obj`` to also get the vertex normals.
+
+    Parameters
+    ----------
+    path : str | Path
+        Path to the .obj file.
+
+    Returns
+    -------
+    tuple
+        (vertices, faces, tex_coords, face_uv_indices), as in ``ObjData``.
+    """
+    data = parse_obj(path)
+    return data.vertices, data.faces, data.tex_coords, data.face_uv_indices
 
 
 class TriangleMesh(Hittable):
@@ -117,6 +169,7 @@ class TriangleMesh(Hittable):
         material: Material,
         scale: float = 1.0,
         offset: Vec3 | None = None,
+        smooth: bool = True,
     ) -> None:
         """Load an OBJ file and build a BVH over its triangles.
 
@@ -130,20 +183,25 @@ class TriangleMesh(Hittable):
             Uniform scale factor applied to all vertices.
         offset : Vec3 | None
             Translation offset applied after scaling.
+        smooth : bool
+            Interpolate the vertex normals of the file, if it has any, so that
+            curved surfaces do not look faceted. False shows the flat faces.
 
         Raises
         ------
         ValueError
             If the OBJ file contains no valid triangles.
         """
-        vertices, faces, tex_coords, face_uv_indices = load_obj(path)
+        data = parse_obj(path)
+        vertices, faces, tex_coords = data.vertices, data.faces, data.tex_coords
+        face_uv_indices = data.face_uv_indices
         has_uvs = len(face_uv_indices) == len(faces) and len(tex_coords) > 0
 
         triangles: list[Triangle] = []
         skipped_count = 0
         uv_iter = face_uv_indices if has_uvs else [None] * len(faces)
 
-        for (i0, i1, i2), uv_face in zip(faces, uv_iter):
+        for (i0, i1, i2), uv_face, normal_face in zip(faces, uv_iter, data.face_normal_indices):
             transformed = []
             for idx in (i0, i1, i2):
                 v = vertices[idx] * scale
@@ -162,6 +220,12 @@ class TriangleMesh(Hittable):
                 ti0, ti1, ti2 = uv_face
                 uvs = (tex_coords[ti0], tex_coords[ti1], tex_coords[ti2])
 
+            normals = None
+            if smooth and normal_face is not None:
+                n0, n1, n2 = (data.normals[index] for index in normal_face)
+                if n0.any() and n1.any() and n2.any():  # some exporters write zero normals
+                    normals = (n0, n1, n2)
+
             triangles.append(
                 Triangle(
                     v0=transformed[0],
@@ -169,6 +233,7 @@ class TriangleMesh(Hittable):
                     v2=transformed[2],
                     material=material,
                     uvs=uvs,
+                    normals=normals,
                 )
             )
 
