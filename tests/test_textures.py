@@ -96,6 +96,21 @@ class TestImageTexture:
         assert len(result) == 3
 
 
+    def test_pixels_cover_equal_areas(self, tmp_path) -> None:
+        from PIL import Image
+
+        levels = np.array([[0, 60, 120], [180, 220, 255]], dtype=np.uint8)
+        path = tmp_path / "levels.png"
+        Image.fromarray(levels).save(path)
+
+        texture = ImageTexture(path=path)
+        for row in range(2):
+            for col in range(3):
+                for offset in (0.05, 0.95):
+                    u, v = (col + offset) / 3.0, 1.0 - (row + offset) / 2.0
+                    color = to_srgb(texture.value(u=u, v=v, point=vec3(0, 0, 0)))
+                    np.testing.assert_allclose(color * 255.0, levels[row, col], atol=1e-3)
+
     def test_srgb_pixels_round_trip_through_output_encoding(self, tmp_path) -> None:
         from PIL import Image
 

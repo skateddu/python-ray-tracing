@@ -13,7 +13,7 @@ Educational ray tracer written in Python + NumPy + Numba, inspired by the NVIDIA
 ## Features
 
 - **Shapes**: sphere, infinite plane, triangle (Moller-Trumbore), axis-aligned cube (slab method), finite cylinder (quadratic + disk caps), triangle mesh (OBJ loader)
-- **Textures**: solid color, 3D checker pattern, image texture (UV-mapped)
+- **Textures**: solid color, 3D checker pattern, image texture (UV-mapped on every shape, tiled on planes with `Plane(..., tile_size=...)`)
 - **Materials**: Lambertian (diffuse), Metal (specular + fuzz), Dielectric (glass with Snell + Schlick), DiffuseLight (emissive) — accept `Vec3` or `Texture`
 - **Camera**: configurable FOV, aspect ratio, look-at, depth of field (thin-lens model)
 - **Rendering**: recursive path tracing with emission, multi-sample antialiasing, sky gradient background
@@ -45,6 +45,7 @@ python-ray-tracing/
 │   ├── utils.py             # PNG/PPM output
 │   ├── logger.py            # Centralized logging + JSONFormatter
 │   ├── textures.py          # SolidColor, CheckerTexture, ImageTexture
+│   ├── uv.py                # Cube and plane UVs, shared with the @njit kernels
 │   ├── cli.py               # CLI entry point (argparse)
 │   ├── __main__.py          # `python -m raytracer` entry point
 │   ├── shapes/

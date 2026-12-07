@@ -12,7 +12,8 @@ every small array is a heap allocation. With many threads those allocations
 share cache lines and slow each other down.
 
 Numba's disk cache only tracks changes to the file defining a function. After
-editing ``kernels.py`` or ``sampling.py``, clear ``__pycache__`` so this module is recompiled too.
+editing ``kernels.py``, ``sampling.py`` or ``uv.py``, clear ``__pycache__`` so
+this module is recompiled too.
 """
 
 import math
@@ -31,11 +32,13 @@ from raytracer.jit.kernels import (
     area_pdf,
     cube_intersect,
     cube_sample_direction,
+    cube_uv,
     cube_visible_area,
     cylinder_intersect,
     dot,
     linear_to_srgb_value,
     plane_intersect_t,
+    plane_uv,
     power_heuristic,
     schlick_reflectance,
     sphere_direction_pdf,
@@ -238,7 +241,9 @@ def surface_at(
         return (nx, ny, nz), phi / (2.0 * math.pi), theta / math.pi
 
     if kind == SHAPE_PLANE:
-        return (p[3], p[4], p[5]), 0.0, 0.0
+        point = point_at(origin, direction, t)
+        u, v = plane_uv(point, p[0:3], p[6:9], p[9:12], p[12])
+        return (p[3], p[4], p[5]), u, v
 
     if kind == SHAPE_TRIANGLE:
         _, b1, b2 = triangle_intersect(origin, direction, p[0:3], p[3:6], p[6:9], T_MIN, np.inf)
@@ -257,7 +262,8 @@ def surface_at(
             side if axis == 1 else 0.0,
             side if axis == 2 else 0.0,
         )
-        return normal, 0.0, 0.0
+        u, v = cube_uv(point_at(origin, direction, t), p[0:3], p[3:6], axis, side)
+        return normal, u, v
 
     _, nx, ny, nz, u, v = cylinder_intersect(
         origin, direction, p[0:3], p[3:6], p[6:9], p[9:12], p[12], p[13], p[14], T_MIN, np.inf
@@ -286,8 +292,8 @@ def texture_value(scene: SceneData, texture: int, u: float, v: float, point: Vec
 
     info = scene.texture_info[texture]
     offset, width, height = info[0], info[1], info[2]
-    col = int(max(0.0, min(u, 1.0)) * (width - 1))
-    row = int((1.0 - max(0.0, min(v, 1.0))) * (height - 1))
+    col = min(int(max(0.0, min(u, 1.0)) * width), width - 1)
+    row = min(int((1.0 - max(0.0, min(v, 1.0))) * height), height - 1)
     texel = scene.texels[offset + row * width + col]
     return (float(texel[0]), float(texel[1]), float(texel[2]))
 

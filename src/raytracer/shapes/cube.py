@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from raytracer import sampling
+from raytracer import sampling, uv
 from raytracer.aabb import AABB
 from raytracer.base import Hittable, Material
 from raytracer.hit import HitRecord
@@ -85,10 +85,13 @@ _cube_intersect = select("cube_intersect", _cube_intersect_python)
 _cube_sample_direction = select("cube_sample_direction", sampling.cube_sample_direction)
 _cube_visible_area = select("cube_visible_area", sampling.cube_visible_area)
 _area_pdf = select("area_pdf", sampling.area_pdf)
+_cube_uv = select("cube_uv", uv.cube_uv)
 
 
 class Cube(Hittable):
     """An axis-aligned box defined by two opposite corners.
+
+    Textures are mapped in full onto each of the six faces.
 
     Attributes
     ----------
@@ -142,7 +145,9 @@ class Cube(Hittable):
         hit_coordinate = ray.origin[hit_axis] + hit_t * ray.direction[hit_axis]
         center_coordinate = 0.5 * (self.minimum[hit_axis] + self.maximum[hit_axis])
         outward_normal = vec3(x=0.0, y=0.0, z=0.0)
-        outward_normal[hit_axis] = 1.0 if hit_coordinate > center_coordinate else -1.0
+        side = 1.0 if hit_coordinate > center_coordinate else -1.0
+        outward_normal[hit_axis] = side
+        u, v = _cube_uv(ray.at(t=hit_t), self.minimum, self.maximum, hit_axis, side)
 
         return HitRecord.create(
             t=hit_t,
@@ -150,6 +155,8 @@ class Cube(Hittable):
             outward_normal=outward_normal,
             material=self.material,
             shape=self,
+            u=u,
+            v=v,
         )
 
     def sample_direction(self, origin: Vec3, rng: np.random.Generator) -> Vec3:

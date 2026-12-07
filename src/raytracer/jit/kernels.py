@@ -9,7 +9,7 @@ import math
 from numba import njit
 import numpy as np
 
-from raytracer import sampling
+from raytracer import sampling, uv
 from raytracer.vec3 import EPSILON, Vec3
 
 # ---------------------------------------------------------------------------
@@ -684,3 +684,11 @@ triangle_area = njit(cache=True)(sampling.triangle_area)
 triangle_sample_direction = njit(cache=True)(sampling.triangle_sample_direction)
 cube_visible_area = njit(cache=True)(sampling.cube_visible_area)
 cube_sample_direction = njit(cache=True)(sampling.cube_sample_direction)
+
+
+# ---------------------------------------------------------------------------
+# Texture coordinates (compiled from the shared code in raytracer.uv)
+# ---------------------------------------------------------------------------
+
+cube_uv = njit(cache=True)(uv.cube_uv)
+plane_uv = njit(cache=True)(uv.plane_uv)
