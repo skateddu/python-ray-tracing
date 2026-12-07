@@ -50,7 +50,8 @@ class SceneData(NamedTuple):
         of shapes; unbounded shapes come last.
     shape_params : np.ndarray
         Geometry per shape, shape (n, SHAPE_PARAM_COUNT). Columns in use:
-        sphere ``center(3) radius``; plane ``point(3) normal(3)``;
+        sphere ``center(3) radius``;
+        plane ``point(3) normal(3) u_axis(3) v_axis(3) tile_size``;
         triangle ``v0(3) v1(3) v2(3) normal(3) uv0(2) uv1(2) uv2(2)``;
         cube ``min(3) max(3)``;
         cylinder ``center(3) axis(3) u_axis(3) v_axis(3) radius half_height height``.
@@ -131,7 +132,8 @@ def _encode_shape(shape: Hittable) -> tuple[int, np.ndarray]:
     if type(shape) is Sphere:
         kind, values = SHAPE_SPHERE, (shape.center, shape.radius)
     elif type(shape) is Plane:
-        kind, values = SHAPE_PLANE, (shape.point, shape.normal)
+        kind = SHAPE_PLANE
+        values = (shape.point, shape.normal, shape._u_axis, shape._v_axis, shape.tile_size)
     elif type(shape) is Triangle:
         uvs = shape.uvs if shape.uvs is not None else _BARYCENTRIC_UVS
         kind = SHAPE_TRIANGLE

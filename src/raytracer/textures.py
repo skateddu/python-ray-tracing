@@ -161,8 +161,9 @@ class ImageTexture(Texture):
         u = clamp(value=u, lower_bound=0.0, upper_bound=1.0)
         v = 1.0 - clamp(value=v, lower_bound=0.0, upper_bound=1.0)
 
-        col = int(u * (self.width - 1))
-        row = int(v * (self.height - 1))
+        # Each pixel covers an equal share of [0, 1]; the upper bound belongs to the last one
+        col = min(int(u * self.width), self.width - 1)
+        row = min(int(v * self.height), self.height - 1)
 
         pixel = self.image_data[row, col]
         return vec3(x=float(pixel[0]), y=float(pixel[1]), z=float(pixel[2]))
