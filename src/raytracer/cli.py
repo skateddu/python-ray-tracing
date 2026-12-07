@@ -79,13 +79,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-bvh",
         action="store_true",
         default=False,
-        help="Disable BVH acceleration (default: BVH enabled)",
+        help="Disable BVH acceleration (python backend only, default: BVH enabled)",
     )
     render_parser.add_argument(
         "--workers",
         type=int,
-        default=1,
-        help="Number of worker processes for parallel rendering (default: 1, sequential)",
+        default=None,
+        help="Worker processes (python backend, default: 1) or threads (compiled, default: all)",
+    )
+    render_parser.add_argument(
+        "--backend",
+        choices=["python", "compiled"],
+        default="python",
+        help="Render loop: readable Python objects or fully compiled (default: python)",
     )
 
     render_parser.add_argument(
@@ -117,6 +123,9 @@ def main(argv: list[str] | None = None) -> None:
     parser = _build_parser()
     args = parser.parse_args(args_list)
 
+    if args.command == "render" and args.backend == "compiled" and args.no_bvh:
+        parser.error("--no-bvh is not supported by the compiled backend")
+
     setup_logging(is_json=args.json_log)
 
     if args.command is None:
@@ -143,7 +152,8 @@ def main(argv: list[str] | None = None) -> None:
 
         camera, world = registry[args.scene]()
 
-        if not args.no_bvh:
+        # The compiled backend builds its own array-based BVH
+        if args.backend == "python" and not args.no_bvh:
             logger.info("Building BVH for %d objects...", len(world.objects))
             world = BVHNode(objects=world.objects)
 
@@ -158,6 +168,7 @@ def main(argv: list[str] | None = None) -> None:
             max_depth=args.depth,
             rng=np.random.default_rng(args.seed),
             workers=args.workers,
+            backend=args.backend,
         )
 
         OUTPUT_DIR.mkdir(exist_ok=True)

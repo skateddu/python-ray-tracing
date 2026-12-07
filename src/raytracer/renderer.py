@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 import pickle
 from tempfile import TemporaryDirectory
+from typing import Literal, get_args
 
 import numpy as np
 from tqdm import tqdm
@@ -19,6 +20,8 @@ from raytracer.ray import Ray
 from raytracer.vec3 import Vec3, normalize, vec3
 
 logger = logging.getLogger(name=__name__)
+
+Backend = Literal["python", "compiled"]
 
 
 def ray_color(
@@ -222,7 +225,8 @@ def render(
     samples_per_pixel: int = 10,
     max_depth: int = 50,
     rng: np.random.Generator | None = None,
-    workers: int = 1,
+    workers: int | None = None,
+    backend: Backend = "python",
 ) -> np.ndarray:
     """Render a scene to an RGB uint8 image array.
 
@@ -242,21 +246,54 @@ def render(
         Maximum ray bounce depth.
     rng : np.random.Generator | None
         Random number generator for sampling.
-    workers : int
-        Number of worker processes. 1 (default) renders sequentially in the
-        current process. Values greater than 1 distribute rows dynamically
-        over that many processes via ``ProcessPoolExecutor``. Each row has
-        its own random stream derived from ``rng``, so the same seed gives
-        the same image for any number of workers.
+    workers : int | None
+        Degree of parallelism. With the "python" backend, the number of worker
+        processes: 1 (default) renders sequentially in the current process,
+        larger values distribute rows dynamically via ``ProcessPoolExecutor``.
+        With the "compiled" backend, the number of threads (default: all
+        cores). Each row has its own random stream derived from ``rng``, so
+        the same seed gives the same image for any number of workers.
+    backend : Backend
+        "python" (default) traces rays through the scene objects. "compiled"
+        converts the scene to arrays and runs the whole loop in native code:
+        much faster, but limited to the built-in shapes, materials and
+        textures. The two use different random streams, so their images
+        match only up to sampling noise.
 
     Returns
     -------
     np.ndarray
         Image array with shape (image_height, image_width, 3) and dtype uint8.
     """
+    if backend not in get_args(Backend):
+        raise ValueError(f"Unknown backend {backend!r}, expected one of {get_args(Backend)}")
     if rng is None:
         rng = np.random.default_rng()
 
+    if backend == "compiled":
+        # Imported on demand: the python backend should not pay for loading Numba
+        from raytracer.jit.path_tracer import render_compiled
+
+        logger.info(
+            "Rendering %dx%d, %d spp, max depth %d, compiled backend",
+            image_width,
+            image_height,
+            samples_per_pixel,
+            max_depth,
+        )
+        return render_compiled(
+            camera=camera,
+            world=world,
+            image_width=image_width,
+            image_height=image_height,
+            samples_per_pixel=samples_per_pixel,
+            max_depth=max_depth,
+            rng=rng,
+            threads=workers,
+        )
+
+    if workers is None:
+        workers = 1
     image = np.zeros((image_height, image_width, 3), dtype=np.uint8)
 
     logger.info(
