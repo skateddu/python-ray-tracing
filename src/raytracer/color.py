@@ -69,6 +69,28 @@ linear_to_srgb: Callable[[float], float] = select("linear_to_srgb_value", _linea
 """Convert a single linear component to sRGB using the official transfer function."""
 
 
+def srgb_to_linear(srgb_values: np.ndarray) -> np.ndarray:
+    """Convert sRGB-encoded values to linear light (inverse of ``linear_to_srgb``).
+
+    Parameters
+    ----------
+    srgb_values : np.ndarray
+        sRGB-encoded values in [0, 1], any shape.
+
+    Returns
+    -------
+    np.ndarray
+        Linear values in [0, 1], same shape as the input.
+    """
+    srgb_threshold = SRGB_SETTINGS.linear_scale * SRGB_SETTINGS.linear_threshold
+    return np.where(
+        srgb_values <= srgb_threshold,
+        srgb_values / SRGB_SETTINGS.linear_scale,
+        ((srgb_values + SRGB_SETTINGS.gamma_offset) / SRGB_SETTINGS.gamma_scale)
+        ** (1.0 / SRGB_SETTINGS.gamma_exponent),
+    )
+
+
 def to_srgb(linear_color: Vec3) -> Vec3:
     """Convert a linear RGB color to sRGB.
 

@@ -1,8 +1,8 @@
 """Parity tests: pure-Python fallbacks must match their Numba kernel counterparts.
 
 The `select()` dispatcher in `raytracer.jit` only ever binds ONE of the two
-implementations into a module's public name, and there is no CI matrix running
-the suite with RAYTRACER_USE_NUMBA=1. These tests import both implementations
+implementations into a module's public name, so a single run of the suite only
+exercises one of them through the public API. These tests import both implementations
 directly and compare them on identical inputs in a single process, so any
 numerical drift introduced by editing only one side is caught by a normal
 `pytest` run regardless of the environment variable.

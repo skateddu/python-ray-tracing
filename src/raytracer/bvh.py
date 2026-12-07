@@ -27,7 +27,7 @@ class BVHNode(Hittable):
     right : Hittable
         Right child.
     box : AABB
-        Bounding box enclosing both children.
+        Bounding box enclosing both children (excludes unbounded objects).
     """
 
     def __init__(self, objects: list[Hittable], rng: np.random.Generator | None = None) -> None:
@@ -206,6 +206,7 @@ class BVHNode(Hittable):
         Returns
         -------
         AABB | None
-            Bounding box, or None if all objects are unbounded.
+            Bounding box, or None if the node holds any unbounded object
+            (which no finite box could enclose).
         """
-        return self.box
+        return None if self._unbounded else self.box

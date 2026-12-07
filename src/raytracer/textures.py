@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from raytracer.color import clamp
+from raytracer.color import clamp, srgb_to_linear
 from raytracer.vec3 import Vec3, vec3
 
 
@@ -122,12 +122,13 @@ class CheckerTexture(Texture):
 class ImageTexture(Texture):
     """Image-based texture mapped via UV coordinates.
 
-    Loads an image file and samples it using nearest-neighbor lookup.
+    Loads an sRGB image file, converts it to linear light, and samples it
+    using nearest-neighbor lookup.
 
     Attributes
     ----------
     image_data : np.ndarray
-        Image pixel data with shape (height, width, 3) and values in [0, 1].
+        Linear RGB pixel data with shape (height, width, 3) and values in [0, 1].
     width : int
         Image width in pixels.
     height : int
@@ -137,7 +138,7 @@ class ImageTexture(Texture):
     def __init__(self, path: str | Path) -> None:
         """Load an image file and prepare it for UV sampling."""
         img = Image.open(fp=path).convert(mode="RGB")
-        self.image_data = np.asarray(img, dtype=np.float32) / 255.0
+        self.image_data = srgb_to_linear(np.asarray(img, dtype=np.float32) / 255.0)
         self.height, self.width = self.image_data.shape[:2]
 
     def value(self, u: float, v: float, point: Vec3) -> Vec3:
@@ -155,7 +156,7 @@ class ImageTexture(Texture):
         Returns
         -------
         Vec3
-            RGB color sampled from the image.
+            Linear RGB color sampled from the image.
         """
         u = clamp(value=u, lower_bound=0.0, upper_bound=1.0)
         v = 1.0 - clamp(value=v, lower_bound=0.0, upper_bound=1.0)

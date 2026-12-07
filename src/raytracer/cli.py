@@ -7,11 +7,19 @@ from pathlib import Path
 import sys
 
 from raytracer.logger import LOGGER_NAME, setup_logging
-from raytracer.utils import save_png
+from raytracer.utils import save_png, save_ppm
 
 logger = logging.getLogger(name=f"{LOGGER_NAME}.cli")
 
 OUTPUT_DIR = Path("data")
+
+
+def _seed(value: str) -> int:
+    """Parse a non-negative random seed."""
+    seed = int(value)
+    if seed < 0:
+        raise argparse.ArgumentTypeError("seed must be non-negative")
+    return seed
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -36,7 +44,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command")
 
-    render_parser = subparsers.add_parser("render", help="Render a scene to PNG")
+    render_parser = subparsers.add_parser("render", help="Render a scene to PNG or PPM")
     render_parser.add_argument(
         "--scene",
         type=str,
@@ -65,7 +73,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output",
         type=str,
         default=None,
-        help="Output file path (default: data/<scene>.png)",
+        help="Output file path; a .ppm extension writes PPM (default: data/<scene>.png)",
     )
     render_parser.add_argument(
         "--no-bvh",
@@ -78,6 +86,13 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         help="Number of worker processes for parallel rendering (default: 1, sequential)",
+    )
+
+    render_parser.add_argument(
+        "--seed",
+        type=_seed,
+        default=None,
+        help="Random seed for reproducible renders (default: random)",
     )
 
     subparsers.add_parser("list-scenes", help="List available scenes")
@@ -121,6 +136,8 @@ def main(argv: list[str] | None = None) -> None:
             logger.error("Unknown scene '%s'. Use 'list-scenes' to see options.", args.scene)
             sys.exit(1)
 
+        import numpy as np
+
         from raytracer.bvh import BVHNode
         from raytracer.renderer import render
 
@@ -130,7 +147,7 @@ def main(argv: list[str] | None = None) -> None:
             logger.info("Building BVH for %d objects...", len(world.objects))
             world = BVHNode(objects=world.objects)
 
-        image_height = int(args.width / camera.aspect_ratio)
+        image_height = max(1, int(args.width / camera.aspect_ratio))
 
         image = render(
             camera=camera,
@@ -139,13 +156,15 @@ def main(argv: list[str] | None = None) -> None:
             image_height=image_height,
             samples_per_pixel=args.spp,
             max_depth=args.depth,
+            rng=np.random.default_rng(args.seed),
             workers=args.workers,
         )
 
         OUTPUT_DIR.mkdir(exist_ok=True)
         output_path = Path(args.output) if args.output else OUTPUT_DIR / f"{args.scene}.png"
 
-        save_png(image_array=image, path=output_path)
+        save_image = save_ppm if output_path.suffix.lower() == ".ppm" else save_png
+        save_image(image_array=image, path=output_path)
         logger.info("Saved render to %s", output_path)
 
 

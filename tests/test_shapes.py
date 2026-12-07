@@ -219,6 +219,33 @@ class TestCubeHit:
         assert record is not None
 
 
+class TestCubeHitFromInside:
+    @pytest.mark.parametrize("axis", [0, 1, 2])
+    @pytest.mark.parametrize("sign", [-1.0, 1.0])
+    def test_exit_hit_is_back_face(self, axis: int, sign: float) -> None:
+        cube = Cube(minimum=vec3(1, 1, 1), maximum=vec3(3, 3, 3))
+        direction = vec3(0, 0, 0)
+        direction[axis] = sign
+        record = cube.hit(Ray(origin=vec3(2, 2, 2), direction=direction), 0.001, float("inf"))
+        assert record is not None
+        assert record.t == pytest.approx(1.0)
+        assert record.is_front_face is False
+        # The stored normal always opposes the incoming ray
+        np.testing.assert_array_almost_equal(record.normal, -direction)
+
+    @pytest.mark.parametrize("axis", [0, 1, 2])
+    @pytest.mark.parametrize("sign", [-1.0, 1.0])
+    def test_entry_hit_is_front_face(self, axis: int, sign: float) -> None:
+        cube = Cube(minimum=vec3(1, 1, 1), maximum=vec3(3, 3, 3))
+        direction = vec3(0, 0, 0)
+        direction[axis] = sign
+        origin = vec3(2, 2, 2) - 5.0 * direction
+        record = cube.hit(Ray(origin=origin, direction=direction), 0.001, float("inf"))
+        assert record is not None
+        assert record.is_front_face is True
+        np.testing.assert_array_almost_equal(record.normal, -direction)
+
+
 class TestCylinderHit:
     def test_ray_hits_lateral_surface(self) -> None:
         cyl = Cylinder(center=vec3(0, 0, 0), axis=vec3(0, 1, 0), radius=1.0, height=2.0)

@@ -73,10 +73,9 @@ python-ray-tracing/
 | [NumPy](https://numpy.org/) | N-dimensional arrays for Vec3 math and image buffers | [Docs](https://numpy.org/doc/stable/) |
 | [Numba](https://numba.pydata.org/) | JIT compiler — `@njit` kernels for hot-path acceleration | [Docs](https://numba.readthedocs.io/) |
 | [Pillow](https://python-pillow.org/) | PNG image output and texture loading | [Docs](https://pillow.readthedocs.io/) |
-| [Matplotlib](https://matplotlib.org/) | Rendering visualization and image display | [Docs](https://matplotlib.org/stable/contents.html) |
 | [tqdm](https://tqdm.github.io/) | Progress bar for the render loop | [GitHub](https://github.com/tqdm/tqdm) |
 
-For notebook support add `--extra notebook` (installs [ipykernel](https://ipykernel.readthedocs.io/)).
+To run the notebook use `uv sync --extra notebook` (adds [ipykernel](https://ipykernel.readthedocs.io/) and [Matplotlib](https://matplotlib.org/)).
 
 ## Installation
 
@@ -124,10 +123,11 @@ uv run raytracer render \
 | `--width`    | `480`                | Image width in pixels              |
 | `--spp`      | `25`                 | Samples per pixel (antialiasing)   |
 | `--depth`    | `15`                 | Max ray bounce depth               |
-| `--output`   | `data/<scene>.png`   | Output file path                   |
+| `--output`   | `data/<scene>.png`   | Output file path (`.ppm` writes PPM, otherwise PNG) |
 | `--no-bvh`   | BVH enabled          | Disable BVH acceleration           |
 | `--numba`    | disabled             | Enable Numba JIT (before `render`) |
 | `--workers`  | `1`                  | Worker processes for parallel rendering |
+| `--seed`     | random               | Random seed for reproducible renders |
 | `--json-log` | plain text            | Structured JSON log output         |
 
 ### Python API
@@ -193,14 +193,14 @@ The first run compiles the kernels (a few seconds of overhead). Subsequent runs 
 
 ## Parallel Rendering
 
-The `--workers N` flag splits the image into `N` row chunks and renders them in parallel worker processes (`concurrent.futures.ProcessPoolExecutor`), each with its own statistically independent random stream. It composes with `--numba`: Numba speeds up the work done *per core*, `--workers` scales *across cores* — the two multiply.
+The `--workers N` flag renders image rows in parallel over `N` worker processes (`concurrent.futures.ProcessPoolExecutor`). Rows are handed out dynamically, so expensive regions don't leave other workers idle. Each row has its own statistically independent random stream, so a given `--seed` produces the same image for any number of workers. It composes with `--numba`: Numba speeds up the work done *per core*, `--workers` scales *across cores* — the two multiply.
 
 ```bash
 uv run raytracer render --scene random_spheres --width 800 --spp 100 --workers 4
 uv run raytracer --numba render --scene random_spheres --width 800 --spp 100 --workers 4
 ```
 
-Default is `--workers 1` (sequential, unchanged behavior). Each worker process pays a fixed startup cost (new interpreter, reimporting numpy/numba/PIL), so for small or fast renders that overhead can outweigh the benefit — `--workers` is an explicit opt-in, not an automatic default.
+Default is `--workers 1` (sequential). Each worker process pays a fixed startup cost (new interpreter, reimporting numpy/numba/PIL), so for small or fast renders that overhead can outweigh the benefit — `--workers` is an explicit opt-in, not an automatic default.
 
 ## Testing
 

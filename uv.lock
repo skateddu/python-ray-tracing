@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -1276,8 +1276,6 @@ name = "python-ray-tracing"
 version = "1.0.0"
 source = { editable = "." }
 dependencies = [
-    { name = "ipykernel" },
-    { name = "matplotlib" },
     { name = "numba" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -1288,6 +1286,7 @@ dependencies = [
 [package.optional-dependencies]
 notebook = [
     { name = "ipykernel" },
+    { name = "matplotlib" },
 ]
 
 [package.dev-dependencies]
@@ -1299,9 +1298,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ipykernel", specifier = ">=7.2.0" },
     { name = "ipykernel", marker = "extra == 'notebook'", specifier = ">=7.2.0" },
-    { name = "matplotlib", specifier = ">=3.10.8" },
+    { name = "matplotlib", marker = "extra == 'notebook'", specifier = ">=3.10.8" },
     { name = "numba", specifier = ">=0.64.0" },
     { name = "numpy", specifier = ">=2.2.6" },
     { name = "pillow", specifier = ">=10.0" },

@@ -128,9 +128,13 @@ class Cube(Hittable):
         if hit_axis < 0:
             return None
 
-        # Outward normal points along the hit axis, away from box center
+        # Outward normal points along the hit axis, away from box center. The side is
+        # derived from the hit position, not the ray direction: a ray leaving the box
+        # hits the opposite face from one entering it.
+        hit_coordinate = ray.origin[hit_axis] + hit_t * ray.direction[hit_axis]
+        center_coordinate = 0.5 * (self.minimum[hit_axis] + self.maximum[hit_axis])
         outward_normal = vec3(x=0.0, y=0.0, z=0.0)
-        outward_normal[hit_axis] = 1.0 if ray.direction[hit_axis] < 0.0 else -1.0
+        outward_normal[hit_axis] = 1.0 if hit_coordinate > center_coordinate else -1.0
 
         return HitRecord.create(
             t=hit_t,

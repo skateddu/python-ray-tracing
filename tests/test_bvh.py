@@ -4,6 +4,7 @@ import pytest
 
 from raytracer.base import AABB
 from raytracer.bvh import BVHNode
+from raytracer.hit import HittableList
 from raytracer.ray import Ray
 from raytracer.shapes.cube import Cube
 from raytracer.shapes.plane import Plane
@@ -112,3 +113,15 @@ class TestBVHNode:
         p2 = Plane(point=vec3(0, 5, 0), normal=vec3(0, -1, 0))
         bvh = BVHNode(objects=[p1, p2])
         assert bvh.bounding_box() is None
+
+    @pytest.mark.parametrize("container", [HittableList, BVHNode])
+    def test_nested_container_with_plane_is_not_culled(self, container) -> None:
+        plane = Plane(point=vec3(0, -1, 0), normal=vec3(0, 1, 0))
+        nested = container([plane, Sphere(center=vec3(0, 0, -5), radius=0.5)])
+        assert nested.bounding_box() is None
+
+        bvh = BVHNode(objects=[nested, Sphere(center=vec3(9, 0, -5), radius=0.5)])
+        ray = Ray(origin=vec3(0, 0, 0), direction=vec3(0, -1, 0))
+        record = bvh.hit(ray, 0.001, float("inf"))
+        assert record is not None
+        assert record.t == pytest.approx(1.0)
