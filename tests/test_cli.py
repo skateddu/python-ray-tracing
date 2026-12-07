@@ -45,3 +45,15 @@ def test_negative_seed_is_rejected(capsys) -> None:
     with pytest.raises(SystemExit):
         main(["render", "--seed", "-1"])
     assert "non-negative" in capsys.readouterr().err
+
+
+def test_compiled_backend_renders(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    main(["render", "--backend", "compiled", "--width", "16", "--spp", "1", "--output", "c.png"])
+    assert Image.open(tmp_path / "c.png").size == (16, 9)
+
+
+def test_compiled_backend_rejects_no_bvh(capsys) -> None:
+    with pytest.raises(SystemExit):
+        main(["render", "--backend", "compiled", "--no-bvh"])
+    assert "--no-bvh" in capsys.readouterr().err

@@ -18,7 +18,8 @@ Educational ray tracer written in Python + NumPy + Numba, inspired by the NVIDIA
 - **Camera**: configurable FOV, aspect ratio, look-at, depth of field (thin-lens model)
 - **Rendering**: recursive path tracing with emission, multi-sample antialiasing, sky gradient background
 - **Acceleration**: Bounding Volume Hierarchy (BVH) with longest-axis split
-- **Numba JIT**: `@njit` kernels for vec3 math, intersections, and color conversion (~3x speedup)
+- **Numba JIT**: `@njit` kernels for vec3 math, intersections, and color conversion (1.4-2x speedup)
+- **Compiled backend**: the whole path tracer in native multi-threaded code (hundreds of times faster)
 - **Output**: PNG (Pillow) and PPM formats
 - **CLI**: render any scene from the command line, with JSON logging option
 
@@ -53,7 +54,9 @@ python-ray-tracing/
 │   │   └── mesh.py          # OBJ loader + TriangleMesh with BVH
 │   └── jit/
 │       ├── __init__.py      # NUMBA_ACTIVE flag + select() dispatcher
-│       └── kernels.py       # @njit kernels
+│       ├── kernels.py       # @njit kernels
+│       ├── scene.py         # Scene objects -> flat arrays (compiled backend)
+│       └── path_tracer.py   # Fully compiled render loop (compiled backend)
 ├── src/scenes/              # Demo scene builders
 │   ├── shape_gallery.py     # All primitives: sphere, cylinder, cube, tetrahedron, plane
 │   ├── three_spheres.py     # Diffuse, metal, glass on checker ground
@@ -100,7 +103,10 @@ uv run raytracer list-scenes
 # Render a scene
 uv run raytracer render --scene three_spheres
 
-# Render with Numba acceleration (~3x faster)
+# Render with the compiled backend (fastest)
+uv run raytracer render --scene random_spheres --backend compiled
+
+# Python render loop with Numba kernels (1.4-2x faster)
 uv run raytracer --numba render --scene three_spheres
 
 # JSON log output
@@ -124,9 +130,10 @@ uv run raytracer render \
 | `--spp`      | `25`                 | Samples per pixel (antialiasing)   |
 | `--depth`    | `15`                 | Max ray bounce depth               |
 | `--output`   | `data/<scene>.png`   | Output file path (`.ppm` writes PPM, otherwise PNG) |
-| `--no-bvh`   | BVH enabled          | Disable BVH acceleration           |
+| `--no-bvh`   | BVH enabled          | Disable BVH acceleration (`python` backend only) |
 | `--numba`    | disabled             | Enable Numba JIT (before `render`) |
-| `--workers`  | `1`                  | Worker processes for parallel rendering |
+| `--backend`  | `python`             | `python` (scene objects) or `compiled` (native code) |
+| `--workers`  | `1` / all cores      | Worker processes (`python`) or threads (`compiled`) |
 | `--seed`     | random               | Random seed for reproducible renders |
 | `--json-log` | plain text            | Structured JSON log output         |
 
@@ -179,7 +186,7 @@ graph LR
 | Miss Program              | Sky gradient                     | `renderer.py`     |
 | Acceleration Structure    | BVH with AABB                    | `bvh.py`          |
 | Shader Binding Table      | Material-geometry via HitRecord  | `hit.py`          |
-| Numba JIT (CPU)           | `@njit` kernels + `select()`     | `jit/`            |
+| Numba JIT (CPU)           | `@njit` kernels + `select()`, compiled backend | `jit/` |
 
 ## Numba Acceleration
 
@@ -191,7 +198,28 @@ The `--numba` flag (or `RAYTRACER_USE_NUMBA=1` environment variable) replaces ho
 
 The first run compiles the kernels (a few seconds of overhead). Subsequent runs use the disk cache (`cache=True`).
 
+## Compiled Backend
+
+With `--numba` only the individual math functions are compiled: recursion, BVH traversal and scene objects stay in Python, and so does most of the time. `--backend compiled` (or `render(..., backend="compiled")`) converts the scene to flat NumPy arrays and runs the complete loop in native code, parallelized over rows with `prange`.
+
+Render times at 8 spp and depth 15 (160x90, Cornell box 160x160) on a 24-thread Windows PC:
+
+| Scene            | `--numba` | `compiled`, 1 thread | `compiled`, 24 threads |
+|------------------|-----------|----------------------|------------------------|
+| `shape_gallery`  | 2.7 s     | 0.13 s               | 0.012 s                |
+| `three_spheres`  | 6.3 s     | 0.27 s               | 0.023 s                |
+| `cornell_box`    | 10.9 s    | 0.76 s               | 0.044 s                |
+| `random_spheres` | 10.8 s    | 0.24 s               | 0.022 s                |
+
+- The first run also compiles the code (about 7 seconds), then uses the disk cache.
+- All built-in shapes, materials and textures are supported. Custom subclasses raise a `TypeError`: use the `python` backend for those.
+- The two backends use different random streams, so with the same seed their images match up to sampling noise, not pixel by pixel.
+- `--numba` has no effect on this backend, which is always compiled.
+
 ## Parallel Rendering
+
+This section describes the `python` backend; the `compiled` one uses threads, on all cores by default.
+
 
 The `--workers N` flag renders image rows in parallel over `N` worker processes (`concurrent.futures.ProcessPoolExecutor`). Rows are handed out dynamically, so expensive regions don't leave other workers idle. Each row has its own statistically independent random stream, so a given `--seed` produces the same image for any number of workers. It composes with `--numba`: Numba speeds up the work done *per core*, `--workers` scales *across cores* — the two multiply.
 
