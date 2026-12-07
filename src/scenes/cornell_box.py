@@ -1,4 +1,4 @@
-"""Cornell box scene with colored walls and two cubes."""
+"""Cornell box scene with colored walls, a ceiling light panel, and two cubes."""
 
 from raytracer.camera import Camera
 from raytracer.hit import HittableList
@@ -19,7 +19,7 @@ def build_scene() -> tuple[Camera, HittableList]:
     white = Lambertian(albedo=vec3(x=0.73, y=0.73, z=0.73))
     red = Lambertian(albedo=vec3(x=0.65, y=0.05, z=0.05))
     green = Lambertian(albedo=vec3(x=0.12, y=0.45, z=0.15))
-    light_material = DiffuseLight(emit_color=vec3(x=15.0, y=15.0, z=15.0))
+    light_material = DiffuseLight(emit_color=vec3(x=7.0, y=7.0, z=7.0))
     metal = Metal(albedo=vec3(x=0.8, y=0.8, z=0.8), fuzz=0.0)
 
     world = HittableList()
@@ -30,15 +30,20 @@ def build_scene() -> tuple[Camera, HittableList]:
     # Floor (y = -1)
     world.add(Plane(point=vec3(x=0, y=-1, z=0), normal=vec3(x=0, y=1, z=0), material=white))
     # Ceiling (y = 3)
-    world.add(Plane(
-        point=vec3(x=0, y=3, z=0),
-        normal=vec3(x=0, y=-1, z=0),
-        material=light_material,
-    ))
+    world.add(Plane(point=vec3(x=0, y=3, z=0), normal=vec3(x=0, y=-1, z=0), material=white))
     # Left wall (x = -2) — red
     world.add(Plane(point=vec3(x=-2, y=0, z=0), normal=vec3(x=1, y=0, z=0), material=red))
     # Right wall (x = 2) — green
     world.add(Plane(point=vec3(x=2, y=0, z=0), normal=vec3(x=-1, y=0, z=0), material=green))
+
+    # Light panel just below the ceiling, centered above the cubes
+    world.add(
+        Cube(
+            minimum=vec3(x=-1, y=2.98, z=-3.5),
+            maximum=vec3(x=1, y=3, z=-1.5),
+            material=light_material,
+        )
+    )
 
     # Two cubes inside the box
     world.add(

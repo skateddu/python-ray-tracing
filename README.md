@@ -60,7 +60,7 @@ python-ray-tracing/
 ├── src/scenes/              # Demo scene builders
 │   ├── shape_gallery.py     # All primitives: sphere, cylinder, cube, tetrahedron, plane
 │   ├── three_spheres.py     # Diffuse, metal, glass on checker ground
-│   ├── cornell_box.py       # Cornell box with two cubes + emissive ceiling
+│   ├── cornell_box.py       # Cornell box with two cubes + ceiling light panel
 │   └── random_spheres.py    # 400+ spheres (RTIOW finale)
 ├── tests/                   # Unit tests (pytest)
 ├── notebooks/               # Interactive tutorial
@@ -160,7 +160,7 @@ save_png(image_array=image, path="data/my_render.png")
 |-----------------|----------------------------------------------------------|
 | `shape_gallery` | All primitives: sphere, cylinder, cube, tetrahedron, plane |
 | `three_spheres` | Three material types on checker ground: diffuse, metal, glass |
-| `cornell_box`   | Cornell box with colored walls, emissive ceiling, and two cubes |
+| `cornell_box`   | Cornell box with colored walls, ceiling light panel, and two cubes (noisy: use 500+ spp with `--backend compiled`) |
 | `random_spheres`| 400+ random spheres (RTIOW finale scene, uses DOF)      |
 
 ## Architecture
@@ -208,7 +208,7 @@ Render times at 8 spp and depth 15 (160x90, Cornell box 160x160) on a 24-thread 
 |------------------|-----------|----------------------|------------------------|
 | `shape_gallery`  | 2.7 s     | 0.13 s               | 0.012 s                |
 | `three_spheres`  | 6.3 s     | 0.27 s               | 0.023 s                |
-| `cornell_box`    | 10.9 s    | 0.76 s               | 0.044 s                |
+| `cornell_box`    | 32.5 s    | 1.8 s                | 0.10 s                 |
 | `random_spheres` | 10.8 s    | 0.24 s               | 0.022 s                |
 
 - The first run also compiles the code (about 7 seconds), then uses the disk cache.
