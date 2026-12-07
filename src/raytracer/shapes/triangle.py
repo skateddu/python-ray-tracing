@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from raytracer import sampling
+from raytracer import sampling, shading
 from raytracer.aabb import AABB
 from raytracer.base import Hittable, Material
 from raytracer.hit import HitRecord
@@ -73,6 +73,7 @@ _triangle_sample_direction = select(
 )
 _triangle_area = select("triangle_area", sampling.triangle_area)
 _area_pdf = select("area_pdf", sampling.area_pdf)
+_smooth_normal = select("smooth_normal", shading.smooth_normal)
 
 # Type alias for per-vertex UV coordinates
 TriangleUVs = tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
@@ -94,6 +95,10 @@ class Triangle(Hittable):
     uvs : TriangleUVs | None
         Per-vertex texture coordinates as ((u0, v0), (u1, v1), (u2, v2)),
         or None if no texture coordinates are assigned.
+    normals : tuple[Vec3, Vec3, Vec3] | None
+        Unit vertex normals to interpolate for smooth shading, or None for
+        flat shading. They are flipped if needed to point to the same side as
+        the face normal, which depends on the vertex order.
     """
 
     is_samplable = True
@@ -105,8 +110,15 @@ class Triangle(Hittable):
         v2: Vec3,
         material: Material | None = None,
         uvs: TriangleUVs | None = None,
+        normals: tuple[Vec3, Vec3, Vec3] | None = None,
     ) -> None:
-        """Initialize with three vertices, optional material, and optional UVs."""
+        """Initialize with three vertices and optional material, UVs and vertex normals.
+
+        Raises
+        ------
+        ValueError
+            If a vertex normal has zero length.
+        """
         self.v0 = v0
         self.v1 = v1
         self.v2 = v2
@@ -117,6 +129,15 @@ class Triangle(Hittable):
         edge1 = v1 - v0
         edge2 = v2 - v0
         self._face_normal = normalize(v=cross(a=edge1, b=edge2))
+
+        self.normals = None
+        if normals is not None:
+            if not all(np.any(normal) for normal in normals):
+                raise ValueError("vertex normals must not be zero")
+            n0, n1, n2 = (normalize(v=normal) for normal in normals)
+            if dot(a=n0 + n1 + n2, b=self._face_normal) < 0.0:
+                n0, n1, n2 = -n0, -n1, -n2
+            self.normals = (n0, n1, n2)
 
         # Precompute bounding box
         padding = vec3(x=EPSILON, y=EPSILON, z=EPSILON)
@@ -156,12 +177,20 @@ class Triangle(Hittable):
             tex_u = bary_u
             tex_v = bary_v
 
+        shading_normal = None
+        if self.normals is not None:
+            x, y, z = _smooth_normal(
+                *self.normals, bary_u, bary_v, self._face_normal, ray.direction
+            )
+            shading_normal = vec3(x=x, y=y, z=z)
+
         return HitRecord.create(
             t=t,
             ray=ray,
             outward_normal=self._face_normal,
             material=self.material,
             shape=self,
+            shading_normal=shading_normal,
             u=tex_u,
             v=tex_v,
         )
@@ -175,7 +204,7 @@ class Triangle(Hittable):
     def direction_pdf(self, ray: Ray, record: HitRecord) -> float:
         """Return the density of ``sample_direction`` for a ray hitting this triangle."""
         area = _triangle_area(self.v0, self.v1, self.v2)
-        return _area_pdf(ray.direction, record.t, record.normal, area)
+        return _area_pdf(ray.direction, record.t, record.geometric_normal, area)
 
     def bounding_box(self) -> AABB:
         """Return the axis-aligned bounding box enclosing this triangle.

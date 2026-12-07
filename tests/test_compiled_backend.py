@@ -37,6 +37,7 @@ def _random_shapes(rng: np.random.Generator, count: int) -> list:
             Cylinder(center=center, axis=axis, radius=size[0], height=size[1], material=GRAY),
             Triangle(v0=v0, v1=v1, v2=v2, material=GRAY),
             Triangle(v0=v0 + 1.0, v1=v1 + 1.0, v2=v2 + 1.0, material=GRAY, uvs=uvs),
+            Triangle(v0 - 1.0, v1 - 1.0, v2 - 1.0, GRAY, normals=tuple(rng.normal(size=(3, 3)))),
         ]
     return shapes
 
@@ -56,9 +57,10 @@ def _assert_same_hits(world, rng: np.random.Generator, count: int = 500) -> None
         hit_count += 1
         assert shape >= 0
         assert t == pytest.approx(expected.t)
-        outward_normal, u, v = surface_at(scene, shape, t, ray.origin, ray.direction)
-        expected_outward = expected.normal if expected.is_front_face else -expected.normal
-        np.testing.assert_allclose(outward_normal, expected_outward, atol=1e-7)
+        geometric, shading, u, v = surface_at(scene, shape, t, ray.origin, ray.direction)
+        sign = 1.0 if expected.is_front_face else -1.0
+        np.testing.assert_allclose(geometric, sign * expected.geometric_normal, atol=1e-7)
+        np.testing.assert_allclose(shading, sign * expected.normal, atol=1e-7)
         assert (u, v) == pytest.approx((expected.u, expected.v), abs=1e-7)
     assert hit_count > 0
 

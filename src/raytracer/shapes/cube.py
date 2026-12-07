@@ -168,7 +168,7 @@ class Cube(Hittable):
     def direction_pdf(self, ray: Ray, record: HitRecord) -> float:
         """Return the density of ``sample_direction`` for a ray hitting this cube."""
         area = _cube_visible_area(ray.origin, self.minimum, self.maximum)
-        return _area_pdf(ray.direction, record.t, record.normal, area)
+        return _area_pdf(ray.direction, record.t, record.geometric_normal, area)
 
     def bounding_box(self) -> AABB:
         """Return the axis-aligned bounding box for this cube.

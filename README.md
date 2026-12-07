@@ -12,7 +12,7 @@ Educational ray tracer written in Python + NumPy + Numba, inspired by the NVIDIA
 
 ## Features
 
-- **Shapes**: sphere, infinite plane, triangle (Moller-Trumbore), axis-aligned cube (slab method), finite cylinder (quadratic + disk caps), triangle mesh (OBJ loader)
+- **Shapes**: sphere, infinite plane, triangle (Moller-Trumbore), axis-aligned cube (slab method), finite cylinder (quadratic + disk caps), triangle mesh (OBJ loader with smooth shading from vertex normals)
 - **Textures**: solid color, 3D checker pattern, image texture (UV-mapped on every shape, tiled on planes with `Plane(..., tile_size=...)`)
 - **Materials**: Lambertian (diffuse), Metal (specular + fuzz), Dielectric (glass with Snell + Schlick), DiffuseLight (emissive) — accept `Vec3` or `Texture`
 - **Camera**: configurable FOV, aspect ratio, look-at, depth of field (thin-lens model)
@@ -39,6 +39,7 @@ python-ray-tracing/
 │   ├── materials.py         # Lambertian, Metal, Dielectric
 │   ├── renderer.py          # Recursive ray_color + render loop
 │   ├── lights.py            # LightSampler: finds and samples the lights of a scene
+│   ├── shading.py           # Interpolated normals, shared with the @njit kernels
 │   ├── sampling.py          # Light sampling math, shared with the @njit kernels
 │   ├── bvh.py               # Bounding Volume Hierarchy
 │   ├── color.py             # Gamma correction, sRGB conversion
@@ -202,6 +203,22 @@ The `--numba` flag (or `RAYTRACER_USE_NUMBA=1` environment variable) replaces ho
 - **Color**: `linear_to_srgb_value`, `schlick_reflectance`
 
 The first run compiles the kernels (a few seconds of overhead). Subsequent runs use the disk cache (`cache=True`).
+
+## Meshes
+
+`TriangleMesh` loads Wavefront OBJ files. If the file contains vertex normals (`vn`), they are interpolated across each triangle, so curved surfaces look smooth instead of faceted. Only the shading changes: the outline keeps the shape of the actual triangles.
+
+```python
+from raytracer.materials import Metal
+from raytracer.shapes import TriangleMesh
+from raytracer.vec3 import vec3
+
+metal = Metal(albedo=vec3(0.8, 0.8, 0.8))
+mesh = TriangleMesh("model.obj", material=metal)
+faceted = TriangleMesh("model.obj", material=metal, smooth=False)
+```
+
+Files without normals are rendered with flat faces.
 
 ## Compiled Backend
 

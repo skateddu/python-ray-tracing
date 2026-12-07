@@ -32,6 +32,9 @@ class HitRecord:
         Vertical texture coordinate in [0, 1].
     shape : Hittable | None
         Shape that was hit, used to recognize light sources.
+    geometric_normal : Vec3 | None
+        Normal of the actual surface, on the same side as ``normal``. It differs
+        from ``normal`` only with interpolated normals; None means they are equal.
     """
 
     t: float = 0.0
@@ -42,6 +45,17 @@ class HitRecord:
     u: float = 0.0
     v: float = 0.0
     shape: Hittable | None = None
+    geometric_normal: Vec3 | None = None
+
+    def __post_init__(self) -> None:
+        """Use the shading normal as geometric normal unless given."""
+        if self.geometric_normal is None:
+            self.geometric_normal = self.normal
+
+    @property
+    def has_smooth_normal(self) -> bool:
+        """Whether the shading normal was interpolated."""
+        return self.geometric_normal is not self.normal
 
     def set_face_normal(self, ray: Ray, outward_normal: Vec3) -> None:
         """Set the normal to always point against the incoming ray.
@@ -55,6 +69,7 @@ class HitRecord:
         """
         self.is_front_face = dot(a=ray.direction, b=outward_normal) < 0.0
         self.normal = outward_normal if self.is_front_face else -outward_normal
+        self.geometric_normal = self.normal
 
     @staticmethod
     def create(
@@ -65,6 +80,7 @@ class HitRecord:
         u: float = 0.0,
         v: float = 0.0,
         shape: Hittable | None = None,
+        shading_normal: Vec3 | None = None,
     ) -> HitRecord:
         """Create a HitRecord with proper face normal orientation.
 
@@ -78,7 +94,7 @@ class HitRecord:
         ray : Ray
             The ray that produced the hit.
         outward_normal : Vec3
-            Outward-pointing surface normal (unit vector).
+            Outward-pointing normal of the actual surface (unit vector).
         material : Material | None
             Material of the hit surface.
         u : float
@@ -87,6 +103,8 @@ class HitRecord:
             Vertical texture coordinate in [0, 1].
         shape : Hittable | None
             Shape that was hit.
+        shading_normal : Vec3 | None
+            Outward-pointing interpolated normal (unit vector), if any.
 
         Returns
         -------
@@ -94,7 +112,11 @@ class HitRecord:
             Fully initialized hit record.
         """
         is_front_face = dot(a=ray.direction, b=outward_normal) < 0.0
-        normal = outward_normal if is_front_face else -outward_normal
+        geometric_normal = outward_normal if is_front_face else -outward_normal
+        if shading_normal is None:
+            normal = geometric_normal
+        else:
+            normal = shading_normal if is_front_face else -shading_normal
         return HitRecord(
             t=t,
             point=ray.at(t=t),
@@ -104,6 +126,7 @@ class HitRecord:
             u=u,
             v=v,
             shape=shape,
+            geometric_normal=geometric_normal,
         )
 
 
