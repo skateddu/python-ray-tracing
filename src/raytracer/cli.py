@@ -14,6 +14,14 @@ logger = logging.getLogger(name=f"{LOGGER_NAME}.cli")
 OUTPUT_DIR = Path("data")
 
 
+def _seed(value: str) -> int:
+    """Parse a non-negative random seed."""
+    seed = int(value)
+    if seed < 0:
+        raise argparse.ArgumentTypeError("seed must be non-negative")
+    return seed
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for the CLI.
 
@@ -80,6 +88,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Number of worker processes for parallel rendering (default: 1, sequential)",
     )
 
+    render_parser.add_argument(
+        "--seed",
+        type=_seed,
+        default=None,
+        help="Random seed for reproducible renders (default: random)",
+    )
+
     subparsers.add_parser("list-scenes", help="List available scenes")
 
     return parser
@@ -121,6 +136,8 @@ def main(argv: list[str] | None = None) -> None:
             logger.error("Unknown scene '%s'. Use 'list-scenes' to see options.", args.scene)
             sys.exit(1)
 
+        import numpy as np
+
         from raytracer.bvh import BVHNode
         from raytracer.renderer import render
 
@@ -139,6 +156,7 @@ def main(argv: list[str] | None = None) -> None:
             image_height=image_height,
             samples_per_pixel=args.spp,
             max_depth=args.depth,
+            rng=np.random.default_rng(args.seed),
             workers=args.workers,
         )
 

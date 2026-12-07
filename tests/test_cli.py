@@ -30,3 +30,18 @@ def test_render_one_pixel_wide_image(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     main(["render", "--width", "1", "--spp", "1", "--depth", "2", "--output", "tiny.png"])
     assert Image.open(tmp_path / "tiny.png").size == (1, 1)
+
+
+def test_seed_makes_render_reproducible(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name, seed in (("a.png", "7"), ("b.png", "7"), ("c.png", "8")):
+        main(["render", "--width", "8", "--spp", "1", "--seed", seed, "--output", name])
+    first, same, different = ((tmp_path / f"{n}.png").read_bytes() for n in "abc")
+    assert first == same
+    assert first != different
+
+
+def test_negative_seed_is_rejected(capsys) -> None:
+    with pytest.raises(SystemExit):
+        main(["render", "--seed", "-1"])
+    assert "non-negative" in capsys.readouterr().err

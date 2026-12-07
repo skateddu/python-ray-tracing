@@ -5,6 +5,7 @@ import pytest
 
 from raytracer.camera import Camera
 from raytracer.hit import HittableList
+from raytracer.materials import Lambertian
 from raytracer.ray import Ray
 from raytracer.renderer import ray_color, render
 from raytracer.shapes.sphere import Sphere
@@ -131,6 +132,31 @@ class TestRender:
         first = _render()
         second = _render()
         np.testing.assert_array_equal(first, second)
+
+    def test_image_does_not_depend_on_worker_count(self) -> None:
+        camera = Camera(
+            lookfrom=vec3(0, 0, 0),
+            lookat=vec3(0, 0, -1),
+            vup=vec3(0, 1, 0),
+            vertical_fov=90.0,
+            aspect_ratio=2.0,
+        )
+        material = Lambertian(albedo=vec3(0.5, 0.5, 0.5))
+        world = HittableList([Sphere(center=vec3(0, 0, -1), radius=0.5, material=material)])
+        images = [
+            render(
+                camera=camera,
+                world=world,
+                image_width=10,
+                image_height=5,
+                samples_per_pixel=2,
+                rng=np.random.default_rng(42),
+                workers=workers,
+            )
+            for workers in (1, 2, 8)
+        ]
+        np.testing.assert_array_equal(images[0], images[1])
+        np.testing.assert_array_equal(images[0], images[2])
 
     @pytest.mark.parametrize(("width", "height"), [(1, 1), (1, 3), (3, 1)])
     def test_render_single_pixel_dimensions(self, width: int, height: int) -> None:

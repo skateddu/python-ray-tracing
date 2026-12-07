@@ -1,7 +1,12 @@
 """Main render loop: ray generation, recursive shading, and image assembly."""
 
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from functools import partial
 import logging
+from pathlib import Path
+import pickle
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from tqdm import tqdm
@@ -134,25 +139,25 @@ def _sample_pixel(
     return red, green, blue
 
 
-def _render_row_chunk(
-    row_start: int,
-    row_end: int,
+def _render_row(
+    row: int,
+    seed: np.random.SeedSequence,
     camera: Camera,
     world: Hittable,
     image_width: int,
     image_height: int,
     samples_per_pixel: int,
     max_depth: int,
-    seed: np.random.SeedSequence,
-) -> tuple[int, np.ndarray]:
-    """Render a contiguous range of rows in a worker process.
+) -> np.ndarray:
+    """Render a single image row with its own random stream.
 
     Parameters
     ----------
-    row_start : int
-        First row index (inclusive) to render.
-    row_end : int
-        Last row index (exclusive) to render.
+    row : int
+        Row index to render.
+    seed : np.random.SeedSequence
+        Seed sequence for this row's random generator, statistically
+        independent from every other row's seed.
     camera : Camera
         Camera for ray generation.
     world : Hittable
@@ -165,35 +170,48 @@ def _render_row_chunk(
         Number of anti-aliasing samples per pixel.
     max_depth : int
         Maximum ray bounce depth.
-    seed : np.random.SeedSequence
-        Seed sequence for this chunk's random generator, statistically
-        independent from every other chunk's seed.
 
     Returns
     -------
-    tuple[int, np.ndarray]
-        ``(row_start, chunk)`` where ``chunk`` has shape
-        ``(row_end - row_start, image_width, 3)`` and dtype uint8.
+    np.ndarray
+        Row pixels with shape (image_width, 3) and dtype uint8.
     """
     rng = np.random.default_rng(seed)
-    chunk = np.zeros((row_end - row_start, image_width, 3), dtype=np.uint8)
+    pixels = np.zeros((image_width, 3), dtype=np.uint8)
+    for col in range(image_width):
+        pixels[col] = _sample_pixel(
+            row=row,
+            col=col,
+            image_width=image_width,
+            image_height=image_height,
+            samples_per_pixel=samples_per_pixel,
+            camera=camera,
+            world=world,
+            max_depth=max_depth,
+            rng=rng,
+        )
+    return pixels
 
-    for row in range(row_start, row_end):
-        for col in range(image_width):
-            red, green, blue = _sample_pixel(
-                row=row,
-                col=col,
-                image_width=image_width,
-                image_height=image_height,
-                samples_per_pixel=samples_per_pixel,
-                camera=camera,
-                world=world,
-                max_depth=max_depth,
-                rng=rng,
-            )
-            chunk[row - row_start, col] = [red, green, blue]
 
-    return row_start, chunk
+# Row renderer bound to the current scene, set once in each worker process
+_worker_render_row: Callable[..., np.ndarray] | None = None
+
+
+def _init_worker(scene_path: Path) -> None:
+    """Load the scene-bound row renderer once per worker.
+
+    The scene goes through a file because large ``initargs`` make process
+    startup sequential with the "spawn" method: the parent blocks writing
+    them until each child has booted and read them.
+    """
+    global _worker_render_row
+    _worker_render_row = pickle.loads(scene_path.read_bytes())
+
+
+def _render_row_in_worker(row: int, seed: np.random.SeedSequence) -> tuple[int, np.ndarray]:
+    """Render one row in a worker process and return it with its index."""
+    assert _worker_render_row is not None
+    return row, _worker_render_row(row=row, seed=seed)
 
 
 def render(
@@ -226,10 +244,10 @@ def render(
         Random number generator for sampling.
     workers : int
         Number of worker processes. 1 (default) renders sequentially in the
-        current process. Values greater than 1 split the image into that
-        many row chunks and render them in parallel via
-        ``ProcessPoolExecutor`` — each chunk gets its own statistically
-        independent random stream, derived from ``rng``.
+        current process. Values greater than 1 distribute rows dynamically
+        over that many processes via ``ProcessPoolExecutor``. Each row has
+        its own random stream derived from ``rng``, so the same seed gives
+        the same image for any number of workers.
 
     Returns
     -------
@@ -250,55 +268,42 @@ def render(
         workers,
     )
 
-    if workers <= 1:
-        total_pixels = image_height * image_width
-        with tqdm(total=total_pixels, desc="Rendering", unit="px") as progress:
-            for row in range(image_height):
-                for col in range(image_width):
-                    red, green, blue = _sample_pixel(
-                        row=row,
-                        col=col,
-                        image_width=image_width,
-                        image_height=image_height,
-                        samples_per_pixel=samples_per_pixel,
-                        camera=camera,
-                        world=world,
-                        max_depth=max_depth,
-                        rng=rng,
-                    )
-                    image[row, col] = [red, green, blue]
-                    progress.update(1)
-
-        return image
-
-    row_chunks = [
-        chunk for chunk in np.array_split(np.arange(image_height), workers) if len(chunk)
-    ]
+    # One random stream per row: the image depends on the seed, not on `workers`
     base_seed = int(rng.integers(0, 2**63))
-    child_seeds = np.random.SeedSequence(base_seed).spawn(len(row_chunks))
+    row_seeds = np.random.SeedSequence(base_seed).spawn(image_height)
+    render_row = partial(
+        _render_row,
+        camera=camera,
+        world=world,
+        image_width=image_width,
+        image_height=image_height,
+        samples_per_pixel=samples_per_pixel,
+        max_depth=max_depth,
+    )
 
-    with (
-        tqdm(total=len(row_chunks), desc="Rendering", unit="chunk") as progress,
-        ProcessPoolExecutor(max_workers=workers) as executor,
-    ):
-        futures = [
-            executor.submit(
-                _render_row_chunk,
-                row_start=int(chunk[0]),
-                row_end=int(chunk[-1]) + 1,
-                camera=camera,
-                world=world,
-                image_width=image_width,
-                image_height=image_height,
-                samples_per_pixel=samples_per_pixel,
-                max_depth=max_depth,
-                seed=seed,
-            )
-            for chunk, seed in zip(row_chunks, child_seeds)
-        ]
-        for future in as_completed(futures):
-            row_start, rendered_chunk = future.result()
-            image[row_start : row_start + rendered_chunk.shape[0]] = rendered_chunk
-            progress.update(1)
+    with tqdm(total=image_height, desc="Rendering", unit="row") as progress:
+        if workers <= 1:
+            for row, seed in enumerate(row_seeds):
+                image[row] = render_row(row=row, seed=seed)
+                progress.update(1)
+            return image
+
+        with TemporaryDirectory(prefix="raytracer-") as temp_dir:
+            scene_path = Path(temp_dir) / "scene.pkl"
+            scene_path.write_bytes(pickle.dumps(render_row))
+
+            with ProcessPoolExecutor(
+                max_workers=min(workers, image_height),
+                initializer=_init_worker,
+                initargs=(scene_path,),
+            ) as executor:
+                futures = [
+                    executor.submit(_render_row_in_worker, row=row, seed=seed)
+                    for row, seed in enumerate(row_seeds)
+                ]
+                for future in as_completed(futures):
+                    row, pixels = future.result()
+                    image[row] = pixels
+                    progress.update(1)
 
     return image
