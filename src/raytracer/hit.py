@@ -30,6 +30,8 @@ class HitRecord:
         Horizontal texture coordinate in [0, 1].
     v : float
         Vertical texture coordinate in [0, 1].
+    shape : Hittable | None
+        Shape that was hit, used to recognize light sources.
     """
 
     t: float = 0.0
@@ -39,6 +41,7 @@ class HitRecord:
     material: Material | None = None
     u: float = 0.0
     v: float = 0.0
+    shape: Hittable | None = None
 
     def set_face_normal(self, ray: Ray, outward_normal: Vec3) -> None:
         """Set the normal to always point against the incoming ray.
@@ -61,6 +64,7 @@ class HitRecord:
         material: Material | None,
         u: float = 0.0,
         v: float = 0.0,
+        shape: Hittable | None = None,
     ) -> HitRecord:
         """Create a HitRecord with proper face normal orientation.
 
@@ -81,6 +85,8 @@ class HitRecord:
             Horizontal texture coordinate in [0, 1].
         v : float
             Vertical texture coordinate in [0, 1].
+        shape : Hittable | None
+            Shape that was hit.
 
         Returns
         -------
@@ -97,6 +103,7 @@ class HitRecord:
             material=material,
             u=u,
             v=v,
+            shape=shape,
         )
 
 

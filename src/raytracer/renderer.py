@@ -12,11 +12,14 @@ from typing import Literal, get_args
 import numpy as np
 from tqdm import tqdm
 
-from raytracer.base import Hittable
+from raytracer.base import Hittable, Material
 from raytracer.camera import Camera
 from raytracer.color import to_rgb8, to_srgb
 from raytracer.config import COLOR_BLACK, RENDER_SETTINGS, SKY_SETTINGS
+from raytracer.hit import HitRecord
+from raytracer.lights import LightSampler
 from raytracer.ray import Ray
+from raytracer.sampling import power_heuristic
 from raytracer.vec3 import Vec3, normalize, vec3
 
 logger = logging.getLogger(name=__name__)
@@ -24,8 +27,61 @@ logger = logging.getLogger(name=__name__)
 Backend = Literal["python", "compiled"]
 
 
+def _direct_light(
+    record: HitRecord,
+    material: Material,
+    world: Hittable,
+    lights: LightSampler,
+    rng: np.random.Generator,
+) -> Vec3:
+    """Estimate the light reaching a surface directly from one random light.
+
+    Parameters
+    ----------
+    record : HitRecord
+        Surface point being lit.
+    material : Material
+        Material of the surface, with an evaluable ``scattering_pdf``.
+    world : Hittable
+        Scene geometry, which may cast shadows.
+    lights : LightSampler
+        Lights of the scene.
+    rng : np.random.Generator
+        Random number generator.
+
+    Returns
+    -------
+    Vec3
+        Incoming light, to be multiplied by the surface attenuation.
+    """
+    light, direction = lights.sample(origin=record.point, rng=rng)
+    if not direction.any():
+        return COLOR_BLACK
+    scatter_pdf = material.scattering_pdf(record=record, direction=direction)
+    if not scatter_pdf:
+        return COLOR_BLACK
+
+    shadow_ray = Ray(origin=record.point, direction=direction)
+    light_record = world.hit(ray=shadow_ray, t_min=RENDER_SETTINGS.ray_t_min, t_max=float("inf"))
+    if light_record is None or light_record.shape is not light:
+        return COLOR_BLACK  # in shadow
+
+    light_pdf = lights.pdf(ray=shadow_ray, record=light_record)
+    if light_pdf <= 0.0:
+        return COLOR_BLACK
+    emission = light_record.material.emitted(
+        u=light_record.u, v=light_record.v, point=light_record.point
+    )
+    return emission * (scatter_pdf * power_heuristic(light_pdf, scatter_pdf) / light_pdf)
+
+
 def ray_color(
-    ray: Ray, world: Hittable, remaining_depth: int, rng: np.random.Generator | None = None
+    ray: Ray,
+    world: Hittable,
+    remaining_depth: int,
+    rng: np.random.Generator | None = None,
+    lights: LightSampler | None = None,
+    scatter_pdf: float | None = None,
 ) -> Vec3:
     """Compute the color for a single ray by tracing it into the scene.
 
@@ -43,6 +99,13 @@ def ray_color(
         Remaining bounce depth (0 = stop recursion).
     rng : np.random.Generator | None
         Random number generator for material scattering.
+    lights : LightSampler | None
+        Lights to sample directly at diffuse bounces, or None to rely only on
+        rays hitting them by chance. The expected color is the same.
+    scatter_pdf : float | None
+        Density with which the previous bounce chose this ray, if lights were
+        sampled there too. Hitting a light then counts only in part, because
+        the direct sample already accounts for the rest.
 
     Returns
     -------
@@ -65,15 +128,34 @@ def ray_color(
         scatter_result = material.scatter(ray_in=ray, record=hit_record, rng=rng)
         if scatter_result is not None:
             attenuation, scattered_ray = scatter_result
+            incoming_light = COLOR_BLACK
+            next_scatter_pdf = None
+            # The light counts as the next hit, so it must fit in the remaining depth
+            if lights is not None and lights.lights and remaining_depth > 1:
+                next_scatter_pdf = material.scattering_pdf(
+                    record=hit_record, direction=scattered_ray.direction
+                )
+                if next_scatter_pdf is not None:
+                    if rng is None:
+                        rng = np.random.default_rng()
+                    incoming_light = _direct_light(
+                        record=hit_record, material=material, world=world, lights=lights, rng=rng
+                    )
             recursive_color = ray_color(
                 ray=scattered_ray,
                 world=world,
                 remaining_depth=remaining_depth - 1,
                 rng=rng,
+                lights=lights,
+                scatter_pdf=next_scatter_pdf,
             )
-            return attenuation * recursive_color
+            return attenuation * (incoming_light + recursive_color)
         # No scatter: return emission (light source or absorbed ray)
-        return material.emitted(u=hit_record.u, v=hit_record.v, point=hit_record.point)
+        emission = material.emitted(u=hit_record.u, v=hit_record.v, point=hit_record.point)
+        if lights is not None and scatter_pdf:
+            light_pdf = lights.pdf(ray=ray, record=hit_record)
+            emission = emission * power_heuristic(scatter_pdf, light_pdf)
+        return emission
 
     # Miss program: sky gradient (white at horizon, blue at top)
     unit_direction = normalize(v=ray.direction)
@@ -94,6 +176,7 @@ def _sample_pixel(
     world: Hittable,
     max_depth: int,
     rng: np.random.Generator,
+    lights: LightSampler | None = None,
 ) -> tuple[int, int, int]:
     """Compute the RGB8 color for a single pixel.
 
@@ -117,6 +200,8 @@ def _sample_pixel(
         Maximum ray bounce depth.
     rng : np.random.Generator
         Random number generator for sampling.
+    lights : LightSampler | None
+        Lights to sample directly, if any.
 
     Returns
     -------
@@ -134,6 +219,7 @@ def _sample_pixel(
             world=world,
             remaining_depth=max_depth,
             rng=rng,
+            lights=lights,
         )
 
     averaged_color = accumulated_color / samples_per_pixel
@@ -151,6 +237,7 @@ def _render_row(
     image_height: int,
     samples_per_pixel: int,
     max_depth: int,
+    lights: LightSampler | None = None,
 ) -> np.ndarray:
     """Render a single image row with its own random stream.
 
@@ -173,6 +260,8 @@ def _render_row(
         Number of anti-aliasing samples per pixel.
     max_depth : int
         Maximum ray bounce depth.
+    lights : LightSampler | None
+        Lights to sample directly, if any.
 
     Returns
     -------
@@ -192,6 +281,7 @@ def _render_row(
             world=world,
             max_depth=max_depth,
             rng=rng,
+            lights=lights,
         )
     return pixels
 
@@ -227,6 +317,7 @@ def render(
     rng: np.random.Generator | None = None,
     workers: int | None = None,
     backend: Backend = "python",
+    light_sampling: bool = True,
 ) -> np.ndarray:
     """Render a scene to an RGB uint8 image array.
 
@@ -259,6 +350,11 @@ def render(
         much faster, but limited to the built-in shapes, materials and
         textures. The two use different random streams, so their images
         match only up to sampling noise.
+    light_sampling : bool
+        Aim rays at the lights at each diffuse bounce (default), instead of
+        waiting to hit them by chance. It reduces noise without changing the
+        expected image, and has no effect on scenes without emissive spheres,
+        cubes or triangles.
 
     Returns
     -------
@@ -290,6 +386,7 @@ def render(
             max_depth=max_depth,
             rng=rng,
             threads=workers,
+            light_sampling=light_sampling,
         )
 
     if workers is None:
@@ -316,6 +413,7 @@ def render(
         image_height=image_height,
         samples_per_pixel=samples_per_pixel,
         max_depth=max_depth,
+        lights=LightSampler(world) if light_sampling else None,
     )
 
     with tqdm(total=image_height, desc="Rendering", unit="row") as progress:

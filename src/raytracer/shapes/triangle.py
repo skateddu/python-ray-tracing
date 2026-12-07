@@ -2,6 +2,7 @@
 
 import numpy as np
 
+from raytracer import sampling
 from raytracer.aabb import AABB
 from raytracer.base import Hittable, Material
 from raytracer.hit import HitRecord
@@ -67,6 +68,11 @@ def _triangle_intersect_python(
 
 
 _triangle_intersect = select("triangle_intersect", _triangle_intersect_python)
+_triangle_sample_direction = select(
+    "triangle_sample_direction", sampling.triangle_sample_direction
+)
+_triangle_area = select("triangle_area", sampling.triangle_area)
+_area_pdf = select("area_pdf", sampling.area_pdf)
 
 # Type alias for per-vertex UV coordinates
 TriangleUVs = tuple[tuple[float, float], tuple[float, float], tuple[float, float]]
@@ -89,6 +95,8 @@ class Triangle(Hittable):
         Per-vertex texture coordinates as ((u0, v0), (u1, v1), (u2, v2)),
         or None if no texture coordinates are assigned.
     """
+
+    is_samplable = True
 
     def __init__(
         self,
@@ -153,9 +161,21 @@ class Triangle(Hittable):
             ray=ray,
             outward_normal=self._face_normal,
             material=self.material,
+            shape=self,
             u=tex_u,
             v=tex_v,
         )
+
+    def sample_direction(self, origin: Vec3, rng: np.random.Generator) -> Vec3:
+        """Choose a random direction from a point toward this triangle."""
+        r1, r2 = rng.random(size=2)
+        x, y, z = _triangle_sample_direction(origin, self.v0, self.v1, self.v2, r1, r2)
+        return vec3(x=x, y=y, z=z)
+
+    def direction_pdf(self, ray: Ray, record: HitRecord) -> float:
+        """Return the density of ``sample_direction`` for a ray hitting this triangle."""
+        area = _triangle_area(self.v0, self.v1, self.v2)
+        return _area_pdf(ray.direction, record.t, record.normal, area)
 
     def bounding_box(self) -> AABB:
         """Return the axis-aligned bounding box enclosing this triangle.

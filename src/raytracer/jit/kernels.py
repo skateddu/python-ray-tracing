@@ -9,6 +9,7 @@ import math
 from numba import njit
 import numpy as np
 
+from raytracer import sampling
 from raytracer.vec3 import EPSILON, Vec3
 
 # ---------------------------------------------------------------------------
@@ -669,3 +670,17 @@ def schlick_reflectance(cosine: float, refraction_ratio: float) -> float:
     r0 = (1.0 - refraction_ratio) / (1.0 + refraction_ratio)
     r0 = r0 * r0
     return r0 + (1.0 - r0) * ((1.0 - cosine) ** 5)
+
+
+# ---------------------------------------------------------------------------
+# Light sampling (compiled from the shared code in raytracer.sampling)
+# ---------------------------------------------------------------------------
+
+power_heuristic = njit(cache=True)(sampling.power_heuristic)
+area_pdf = njit(cache=True)(sampling.area_pdf)
+sphere_sample_direction = njit(cache=True)(sampling.sphere_sample_direction)
+sphere_direction_pdf = njit(cache=True)(sampling.sphere_direction_pdf)
+triangle_area = njit(cache=True)(sampling.triangle_area)
+triangle_sample_direction = njit(cache=True)(sampling.triangle_sample_direction)
+cube_visible_area = njit(cache=True)(sampling.cube_visible_area)
+cube_sample_direction = njit(cache=True)(sampling.cube_sample_direction)

@@ -7,8 +7,12 @@ arrays built by ``raytracer.jit.scene``, parallelized over rows with ``prange``.
 The physics mirrors ``renderer.ray_color`` and ``materials``; recursion becomes
 a loop that multiplies the attenuations along the path.
 
+Vectors are tuples of floats here, not arrays: tuples live in registers, while
+every small array is a heap allocation. With many threads those allocations
+share cache lines and slow each other down.
+
 Numba's disk cache only tracks changes to the file defining a function. After
-editing ``kernels.py``, clear ``__pycache__`` so this module is recompiled too.
+editing ``kernels.py`` or ``sampling.py``, clear ``__pycache__`` so this module is recompiled too.
 """
 
 import math
@@ -24,17 +28,22 @@ from raytracer.camera import Camera
 from raytracer.config import RENDER_SETTINGS, SKY_SETTINGS
 from raytracer.jit.kernels import (
     aabb_hit_check,
+    area_pdf,
     cube_intersect,
+    cube_sample_direction,
+    cube_visible_area,
     cylinder_intersect,
     dot,
     linear_to_srgb_value,
-    normalize,
     plane_intersect_t,
-    reflect,
-    refract,
+    power_heuristic,
     schlick_reflectance,
+    sphere_direction_pdf,
     sphere_intersect_t,
+    sphere_sample_direction,
+    triangle_area,
     triangle_intersect,
+    triangle_sample_direction,
 )
 from raytracer.jit.scene import (
     MATERIAL_DIELECTRIC,
@@ -51,6 +60,8 @@ from raytracer.jit.scene import (
     compile_scene,
 )
 from raytracer.vec3 import EPSILON, Vec3
+
+Vector = tuple[float, float, float]
 
 T_MIN = RENDER_SETTINGS.ray_t_min
 
@@ -88,13 +99,49 @@ class CameraData(NamedTuple):
 
 
 # ---------------------------------------------------------------------------
+# Vector helpers
+# ---------------------------------------------------------------------------
+
+
+@njit(cache=True)
+def add_scaled(a: Vector, b: Vector, factor: float) -> Vector:
+    """Return ``a + factor * b``."""
+    return (a[0] + factor * b[0], a[1] + factor * b[1], a[2] + factor * b[2])
+
+
+@njit(cache=True)
+def point_at(origin: Vector, direction: Vector, t: float) -> Vector:
+    """Return the point ``origin + t * direction`` of a ray."""
+    return add_scaled(origin, direction, t)
+
+
+@njit(cache=True)
+def multiply(a: Vector, b: Vector) -> Vector:
+    """Return the component-wise product."""
+    return (a[0] * b[0], a[1] * b[1], a[2] * b[2])
+
+
+@njit(cache=True)
+def unit(v: Vector) -> Vector:
+    """Return the vector scaled to length one."""
+    inverse_length = 1.0 / math.sqrt(dot(v, v))
+    return (v[0] * inverse_length, v[1] * inverse_length, v[2] * inverse_length)
+
+
+@njit(cache=True)
+def mirror(v: Vector, normal: Vector) -> Vector:
+    """Reflect a vector around a unit normal."""
+    return add_scaled(v, normal, -2.0 * dot(v, normal))
+
+
+# ---------------------------------------------------------------------------
 # Geometry
 # ---------------------------------------------------------------------------
 
 
 @njit(cache=True)
 def intersect_shape(
-    scene: SceneData, shape: int, origin: Vec3, direction: Vec3, t_max: float
+    scene: SceneData, shape: int, origin: Vector, direction: Vector, t_max: float
 ) -> float:
     """Return the nearest hit distance for one shape, or ``-1.0`` on miss."""
     kind = scene.shape_kind[shape]
@@ -113,8 +160,13 @@ def intersect_shape(
 
 
 @njit(cache=True)
-def closest_hit(scene: SceneData, origin: Vec3, direction: Vec3) -> tuple[int, float]:
+def closest_hit(
+    scene: SceneData, origin: Vector, direction: Vector, stack: np.ndarray
+) -> tuple[int, float]:
     """Find the closest shape along a ray.
+
+    ``stack`` is scratch space for the traversal (``STACK_SIZE`` integers),
+    reused across rays to avoid allocating it each time.
 
     Returns
     -------
@@ -125,7 +177,6 @@ def closest_hit(scene: SceneData, origin: Vec3, direction: Vec3) -> tuple[int, f
     closest_t = np.inf
 
     if scene.bounded_count > 0:
-        stack = np.empty(STACK_SIZE, dtype=np.int64)
         stack[0] = 0
         stack_size = 1
         while stack_size > 0:
@@ -167,47 +218,51 @@ def closest_hit(scene: SceneData, origin: Vec3, direction: Vec3) -> tuple[int, f
 
 @njit(cache=True)
 def surface_at(
-    scene: SceneData, shape: int, t: float, origin: Vec3, direction: Vec3
-) -> tuple[Vec3, float, float]:
+    scene: SceneData, shape: int, t: float, origin: Vector, direction: Vector
+) -> tuple[Vector, float, float]:
     """Compute outward normal and texture coordinates of a hit.
 
     Returns
     -------
-    tuple[Vec3, float, float]
+    tuple[Vector, float, float]
         ``(outward_normal, u, v)``.
     """
     kind = scene.shape_kind[shape]
     p = scene.shape_params[shape]
 
     if kind == SHAPE_SPHERE:
-        normal = (origin + t * direction - p[0:3]) / p[3]
-        theta = math.acos(max(-1.0, min(1.0, -normal[1])))
-        phi = math.atan2(-normal[2], normal[0]) + math.pi
-        return normal, phi / (2.0 * math.pi), theta / math.pi
+        x, y, z = point_at(origin, direction, t)
+        nx, ny, nz = (x - p[0]) / p[3], (y - p[1]) / p[3], (z - p[2]) / p[3]
+        theta = math.acos(max(-1.0, min(1.0, -ny)))
+        phi = math.atan2(-nz, nx) + math.pi
+        return (nx, ny, nz), phi / (2.0 * math.pi), theta / math.pi
 
     if kind == SHAPE_PLANE:
-        return p[3:6].copy(), 0.0, 0.0
+        return (p[3], p[4], p[5]), 0.0, 0.0
 
     if kind == SHAPE_TRIANGLE:
         _, b1, b2 = triangle_intersect(origin, direction, p[0:3], p[3:6], p[6:9], T_MIN, np.inf)
         b0 = 1.0 - b1 - b2
         u = b0 * p[12] + b1 * p[14] + b2 * p[16]
         v = b0 * p[13] + b1 * p[15] + b2 * p[17]
-        return p[9:12].copy(), u, v
+        return (p[9], p[10], p[11]), u, v
 
-    normal = np.zeros(3)
     if kind == SHAPE_CUBE:
         _, axis = cube_intersect(origin, direction, p[0:3], p[3:6], T_MIN, np.inf)
         hit_coordinate = origin[axis] + t * direction[axis]
         is_max_face = hit_coordinate > 0.5 * (p[axis] + p[3 + axis])
-        normal[axis] = 1.0 if is_max_face else -1.0
+        side = 1.0 if is_max_face else -1.0
+        normal = (
+            side if axis == 0 else 0.0,
+            side if axis == 1 else 0.0,
+            side if axis == 2 else 0.0,
+        )
         return normal, 0.0, 0.0
 
     _, nx, ny, nz, u, v = cylinder_intersect(
         origin, direction, p[0:3], p[3:6], p[6:9], p[9:12], p[12], p[13], p[14], T_MIN, np.inf
     )
-    normal[0], normal[1], normal[2] = nx, ny, nz
-    return normal, u, v
+    return (nx, ny, nz), u, v
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +271,7 @@ def surface_at(
 
 
 @njit(cache=True)
-def texture_value(scene: SceneData, texture: int, u: float, v: float, point: Vec3) -> Vec3:
+def texture_value(scene: SceneData, texture: int, u: float, v: float, point: Vector) -> Vector:
     """Evaluate a texture, following nested checkers down to a color."""
     while scene.texture_kind[texture] == TEXTURE_CHECKER:
         scale = scene.texture_scale[texture]
@@ -226,97 +281,187 @@ def texture_value(scene: SceneData, texture: int, u: float, v: float, point: Vec
         texture = scene.texture_info[texture, 1 if sines < 0.0 else 0]
 
     if scene.texture_kind[texture] == TEXTURE_SOLID:
-        return scene.texture_color[texture].copy()
+        color = scene.texture_color[texture]
+        return (color[0], color[1], color[2])
 
     info = scene.texture_info[texture]
     offset, width, height = info[0], info[1], info[2]
     col = int(max(0.0, min(u, 1.0)) * (width - 1))
     row = int((1.0 - max(0.0, min(v, 1.0))) * (height - 1))
-    return scene.texels[offset + row * width + col].astype(np.float64)
+    texel = scene.texels[offset + row * width + col]
+    return (float(texel[0]), float(texel[1]), float(texel[2]))
 
 
 @njit(cache=True)
-def random_in_unit_sphere() -> Vec3:
+def random_in_unit_sphere() -> Vector:
     """Sample a point inside the unit sphere by rejection."""
-    point = np.empty(3)
     while True:
-        for i in range(3):
-            point[i] = np.random.uniform(-1.0, 1.0)
-        if dot(point, point) < 1.0:
-            return point
+        x = np.random.uniform(-1.0, 1.0)
+        y = np.random.uniform(-1.0, 1.0)
+        z = np.random.uniform(-1.0, 1.0)
+        if x * x + y * y + z * z < 1.0:
+            return (x, y, z)
+
+
+@njit(cache=True)
+def scatter_diffuse(normal: Vector) -> Vector:
+    """Choose a cosine-distributed direction around the normal."""
+    direction = add_scaled(normal, unit(random_in_unit_sphere()), 1.0)
+    if max(abs(direction[0]), abs(direction[1]), abs(direction[2])) < EPSILON:
+        return normal
+    return direction
 
 
 @njit(cache=True)
 def scatter_dielectric(
-    direction: Vec3, normal: Vec3, is_front_face: bool, index_of_refraction: float
-) -> Vec3:
+    direction: Vector, normal: Vector, is_front_face: bool, index_of_refraction: float
+) -> Vector:
     """Reflect or refract a ray at a glass surface (Snell + Schlick)."""
     ratio = 1.0 / index_of_refraction if is_front_face else index_of_refraction
-    unit_direction = normalize(direction)
+    unit_direction = unit(direction)
     cos_theta = min(-dot(unit_direction, normal), 1.0)
     sin_theta = math.sqrt(1.0 - cos_theta * cos_theta)
     if ratio * sin_theta > 1.0 or schlick_reflectance(cos_theta, ratio) > np.random.random():
-        return reflect(unit_direction, normal)
-    return refract(unit_direction, normal, ratio)
+        return mirror(unit_direction, normal)
+
+    x, y, z = add_scaled(unit_direction, normal, cos_theta)
+    perpendicular = (ratio * x, ratio * y, ratio * z)
+    parallel = -math.sqrt(abs(1.0 - dot(perpendicular, perpendicular)))
+    return add_scaled(perpendicular, normal, parallel)
+
+
+@njit(cache=True)
+def sample_light_direction(scene: SceneData, shape: int, origin: Vector) -> Vector:
+    """Choose a random direction from a point toward a light."""
+    kind = scene.shape_kind[shape]
+    p = scene.shape_params[shape]
+    r1, r2 = np.random.random(), np.random.random()
+    if kind == SHAPE_SPHERE:
+        return sphere_sample_direction(origin, p[0:3], p[3], r1, r2)
+    if kind == SHAPE_TRIANGLE:
+        return triangle_sample_direction(origin, p[0:3], p[3:6], p[6:9], r1, r2)
+    return cube_sample_direction(origin, p[0:3], p[3:6], r1, r2, np.random.random())
+
+
+@njit(cache=True)
+def light_direction_pdf(
+    scene: SceneData, shape: int, t: float, normal: Vector, origin: Vector, direction: Vector
+) -> float:
+    """Return the density of choosing a light and a direction that hits it."""
+    kind = scene.shape_kind[shape]
+    p = scene.shape_params[shape]
+    if kind == SHAPE_SPHERE:
+        pdf = sphere_direction_pdf(origin, p[0:3], p[3])
+    elif kind == SHAPE_TRIANGLE:
+        pdf = area_pdf(direction, t, normal, triangle_area(p[0:3], p[3:6], p[6:9]))
+    else:
+        pdf = area_pdf(direction, t, normal, cube_visible_area(origin, p[0:3], p[3:6]))
+    return pdf / len(scene.light_shapes)
+
+
+@njit(cache=True)
+def direct_light(scene: SceneData, point: Vector, normal: Vector, stack: np.ndarray) -> Vector:
+    """Estimate the light reaching a white diffuse surface from one random light."""
+    black = (0.0, 0.0, 0.0)
+    light = scene.light_shapes[int(np.random.random() * len(scene.light_shapes))]
+    direction = sample_light_direction(scene, light, point)
+    scatter_pdf = dot(direction, normal) / math.pi
+    if scatter_pdf <= 0.0:
+        return black
+
+    shape, t = closest_hit(scene, point, direction, stack)
+    if shape != light:
+        return black  # in shadow
+
+    light_normal, u, v = surface_at(scene, light, t, point, direction)
+    light_pdf = light_direction_pdf(scene, light, t, light_normal, point, direction)
+    if light_pdf <= 0.0:
+        return black
+
+    texture = scene.material_texture[scene.shape_material[light]]
+    emission = texture_value(scene, texture, u, v, point_at(point, direction, t))
+    weight = scatter_pdf * power_heuristic(light_pdf, scatter_pdf) / light_pdf
+    return (emission[0] * weight, emission[1] * weight, emission[2] * weight)
 
 
 @njit(cache=True)
 def trace_path(
     scene: SceneData,
-    origin: Vec3,
-    direction: Vec3,
+    ray_origin: Vector,
+    ray_direction: Vector,
     max_depth: int,
     sky_bottom: Vec3,
     sky_top: Vec3,
-) -> Vec3:
+    stack: np.ndarray,
+) -> Vector:
     """Follow one path through the scene and return its linear RGB color."""
-    throughput = np.ones(3)
+    origin = (ray_origin[0], ray_origin[1], ray_origin[2])
+    direction = (ray_direction[0], ray_direction[1], ray_direction[2])
+    throughput = (1.0, 1.0, 1.0)
+    radiance = (0.0, 0.0, 0.0)  # light collected so far
+    # Density of the last bounce if lights were sampled there too, otherwise 0
+    scatter_pdf = 0.0
 
-    for _ in range(max_depth):
-        shape, t = closest_hit(scene, origin, direction)
+    for bounce in range(max_depth):
+        shape, t = closest_hit(scene, origin, direction, stack)
         if shape < 0:
-            blend = 0.5 * (normalize(direction)[1] + 1.0)
-            return throughput * ((1.0 - blend) * sky_bottom + blend * sky_top)
+            blend = 0.5 * (unit(direction)[1] + 1.0)
+            sky = (
+                (1.0 - blend) * sky_bottom[0] + blend * sky_top[0],
+                (1.0 - blend) * sky_bottom[1] + blend * sky_top[1],
+                (1.0 - blend) * sky_bottom[2] + blend * sky_top[2],
+            )
+            return add_scaled(radiance, multiply(throughput, sky), 1.0)
 
-        point = origin + t * direction
+        point = point_at(origin, direction, t)
         normal, u, v = surface_at(scene, shape, t, origin, direction)
         is_front_face = dot(direction, normal) < 0.0
         if not is_front_face:
-            normal = -normal
+            normal = (-normal[0], -normal[1], -normal[2])
 
         material = scene.shape_material[shape]
         kind = scene.material_kind[material]
         if kind == MATERIAL_NONE:
             # No material: show the normal for debugging
-            return throughput * (0.5 * (normal + 1.0))
+            color = (0.5 * (normal[0] + 1.0), 0.5 * (normal[1] + 1.0), 0.5 * (normal[2] + 1.0))
+            return add_scaled(radiance, multiply(throughput, color), 1.0)
 
         if kind == MATERIAL_DIELECTRIC:
             direction = scatter_dielectric(
                 direction, normal, is_front_face, scene.material_param[material]
             )
             origin = point
+            scatter_pdf = 0.0
             continue
 
         color = texture_value(scene, scene.material_texture[material], u, v, point)
         if kind == MATERIAL_LIGHT:
-            return throughput * color
+            weight = 1.0
+            if scatter_pdf > 0.0 and scene.shape_is_light[shape]:
+                light_pdf = light_direction_pdf(scene, shape, t, normal, origin, direction)
+                weight = power_heuristic(scatter_pdf, light_pdf)
+            return add_scaled(radiance, multiply(throughput, color), weight)
 
+        throughput = multiply(throughput, color)
+        scatter_pdf = 0.0
         if kind == MATERIAL_LAMBERTIAN:
-            direction = normal + normalize(random_in_unit_sphere())
-            if np.abs(direction).max() < EPSILON:
-                direction = normal
+            direction = scatter_diffuse(normal)
+            # The light counts as the next vertex, so it must fit in max_depth
+            if len(scene.light_shapes) > 0 and bounce + 1 < max_depth:
+                incoming = direct_light(scene, point, normal, stack)
+                radiance = add_scaled(radiance, multiply(throughput, incoming), 1.0)
+                scatter_pdf = max(0.0, dot(unit(direction), normal)) / math.pi
         else:  # MATERIAL_METAL
-            direction = reflect(normalize(direction), normal)
+            direction = mirror(unit(direction), normal)
             fuzz = scene.material_param[material]
             if fuzz > 0.0:
-                direction = direction + fuzz * random_in_unit_sphere()
+                direction = add_scaled(direction, random_in_unit_sphere(), fuzz)
             if dot(direction, normal) <= 0.0:
                 break  # absorbed
 
-        throughput = throughput * color
         origin = point
 
-    return np.zeros(3)
+    return radiance
 
 
 # ---------------------------------------------------------------------------
@@ -325,18 +470,22 @@ def trace_path(
 
 
 @njit(cache=True)
-def primary_ray(camera: CameraData, viewport_u: float, viewport_v: float) -> tuple[Vec3, Vec3]:
+def primary_ray(
+    camera: CameraData, viewport_u: float, viewport_v: float
+) -> tuple[Vector, Vector]:
     """Generate the ``(origin, direction)`` of a camera ray."""
-    origin = camera.origin.copy()
+    origin = (camera.origin[0], camera.origin[1], camera.origin[2])
     if camera.lens_radius > 0.0:
         while True:
             x = np.random.uniform(-1.0, 1.0)
             y = np.random.uniform(-1.0, 1.0)
             if x * x + y * y < 1.0:
                 break
-        origin = origin + camera.lens_radius * (x * camera.right + y * camera.up)
-    target = camera.lower_left + viewport_u * camera.horizontal + viewport_v * camera.vertical
-    return origin, target - origin
+        origin = add_scaled(origin, camera.right, camera.lens_radius * x)
+        origin = add_scaled(origin, camera.up, camera.lens_radius * y)
+    target = add_scaled(camera.lower_left, camera.horizontal, viewport_u)
+    target = add_scaled(target, camera.vertical, viewport_v)
+    return origin, add_scaled(target, origin, -1.0)
 
 
 @njit(cache=True)
@@ -354,14 +503,16 @@ def render_row(
 ) -> None:
     """Render one row into ``pixels``, shape (image_width, 3) and dtype uint8."""
     np.random.seed(seed)  # seeds the state of the current thread only
+    stack = np.empty(STACK_SIZE, dtype=np.int64)
     image_width = len(pixels)
     for col in range(image_width):
-        total = np.zeros(3)
+        total = (0.0, 0.0, 0.0)
         for _ in range(samples_per_pixel):
             viewport_u = (col + np.random.random()) / image_width
             viewport_v = (image_height - 1 - row + np.random.random()) / image_height
             origin, direction = primary_ray(camera, viewport_u, viewport_v)
-            total += trace_path(scene, origin, direction, max_depth, sky_bottom, sky_top)
+            color = trace_path(scene, origin, direction, max_depth, sky_bottom, sky_top, stack)
+            total = add_scaled(total, color, 1.0)
         for channel in range(3):
             value = linear_to_srgb_value(total[channel] / samples_per_pixel)
             pixels[col, channel] = int(value * 255.999)
@@ -405,6 +556,7 @@ def render_compiled(
     max_depth: int,
     rng: np.random.Generator,
     threads: int | None = None,
+    light_sampling: bool = True,
 ) -> np.ndarray:
     """Render a scene with the compiled path tracer.
 
@@ -426,6 +578,8 @@ def render_compiled(
         Source of the per-row seeds; the image does not depend on ``threads``.
     threads : int | None
         Number of threads, capped to what Numba allows. None uses all of them.
+    light_sampling : bool
+        Whether to sample lights directly at diffuse bounces.
 
     Returns
     -------
@@ -443,7 +597,7 @@ def render_compiled(
             "use backend='python' for custom types"
         )
 
-    scene = compile_scene(world)
+    scene = compile_scene(world, light_sampling=light_sampling)
     camera_data = CameraData(
         origin=camera._origin.astype(np.float64),
         lower_left=camera._viewport_lower_left,

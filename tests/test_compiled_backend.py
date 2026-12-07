@@ -7,7 +7,7 @@ import pytest
 from raytracer.bvh import BVHNode
 from raytracer.camera import Camera
 from raytracer.hit import HittableList
-from raytracer.jit.path_tracer import closest_hit, surface_at, texture_value
+from raytracer.jit.path_tracer import STACK_SIZE, closest_hit, surface_at, texture_value
 from raytracer.jit.scene import compile_scene
 from raytracer.materials import Dielectric, DiffuseLight, Lambertian, Metal
 from raytracer.ray import Ray
@@ -18,6 +18,7 @@ from raytracer.vec3 import normalize, vec3
 from scenes import SCENE_REGISTRY
 
 GRAY = Lambertian(albedo=vec3(0.5, 0.5, 0.5))
+STACK = np.empty(STACK_SIZE, dtype=np.int64)
 
 
 def _random_shapes(rng: np.random.Generator, count: int) -> list:
@@ -47,7 +48,7 @@ def _assert_same_hits(world, rng: np.random.Generator, count: int = 500) -> None
     for _ in range(count):
         ray = Ray(origin=rng.uniform(-6.0, 6.0, size=3), direction=rng.normal(size=3))
         expected = world.hit(ray=ray, t_min=0.001, t_max=float("inf"))
-        shape, t = closest_hit(scene, ray.origin, ray.direction)
+        shape, t = closest_hit(scene, ray.origin, ray.direction, STACK)
         if expected is None:
             assert shape == -1
             continue
@@ -97,13 +98,13 @@ class TestIntersectionParity:
     def test_flat_cube_is_hit(self) -> None:
         panel = Cube(minimum=vec3(-1, 2, -1), maximum=vec3(1, 2, 1), material=GRAY)
         scene = compile_scene(HittableList([panel]))
-        shape, t = closest_hit(scene, vec3(0, 0, 0), vec3(0, 1, 0))
+        shape, t = closest_hit(scene, vec3(0, 0, 0), vec3(0, 1, 0), STACK)
         assert shape == 0
         assert t == pytest.approx(2.0)
 
     def test_empty_scene(self) -> None:
         scene = compile_scene(HittableList())
-        assert closest_hit(scene, vec3(0, 0, 0), vec3(0, 0, -1))[0] == -1
+        assert closest_hit(scene, vec3(0, 0, 0), vec3(0, 0, -1), STACK)[0] == -1
 
 
 def test_texture_parity(tmp_path) -> None:

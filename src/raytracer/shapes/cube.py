@@ -2,6 +2,9 @@
 
 import math
 
+import numpy as np
+
+from raytracer import sampling
 from raytracer.aabb import AABB
 from raytracer.base import Hittable, Material
 from raytracer.hit import HitRecord
@@ -79,6 +82,9 @@ def _cube_intersect_python(
 
 
 _cube_intersect = select("cube_intersect", _cube_intersect_python)
+_cube_sample_direction = select("cube_sample_direction", sampling.cube_sample_direction)
+_cube_visible_area = select("cube_visible_area", sampling.cube_visible_area)
+_area_pdf = select("area_pdf", sampling.area_pdf)
 
 
 class Cube(Hittable):
@@ -93,6 +99,8 @@ class Cube(Hittable):
     material : Material | None
         Material assigned to this cube.
     """
+
+    is_samplable = True
 
     def __init__(self, minimum: Vec3, maximum: Vec3, material: Material | None = None) -> None:
         """Initialize with minimum and maximum corners and optional material."""
@@ -141,7 +149,19 @@ class Cube(Hittable):
             ray=ray,
             outward_normal=outward_normal,
             material=self.material,
+            shape=self,
         )
+
+    def sample_direction(self, origin: Vec3, rng: np.random.Generator) -> Vec3:
+        """Choose a random direction from a point toward this cube."""
+        r1, r2, r3 = rng.random(size=3)
+        x, y, z = _cube_sample_direction(origin, self.minimum, self.maximum, r1, r2, r3)
+        return vec3(x=x, y=y, z=z)
+
+    def direction_pdf(self, ray: Ray, record: HitRecord) -> float:
+        """Return the density of ``sample_direction`` for a ray hitting this cube."""
+        area = _cube_visible_area(ray.origin, self.minimum, self.maximum)
+        return _area_pdf(ray.direction, record.t, record.normal, area)
 
     def bounding_box(self) -> AABB:
         """Return the axis-aligned bounding box for this cube.

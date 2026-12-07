@@ -102,4 +102,5 @@ class Plane(Hittable):
             ray=ray,
             outward_normal=self.normal,
             material=self.material,
+            shape=self,
         )

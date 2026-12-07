@@ -17,6 +17,7 @@ Educational ray tracer written in Python + NumPy + Numba, inspired by the NVIDIA
 - **Materials**: Lambertian (diffuse), Metal (specular + fuzz), Dielectric (glass with Snell + Schlick), DiffuseLight (emissive) — accept `Vec3` or `Texture`
 - **Camera**: configurable FOV, aspect ratio, look-at, depth of field (thin-lens model)
 - **Rendering**: recursive path tracing with emission, multi-sample antialiasing, sky gradient background
+- **Light sampling**: next event estimation with multiple importance sampling for emissive spheres, cubes and triangles
 - **Acceleration**: Bounding Volume Hierarchy (BVH) with longest-axis split
 - **Numba JIT**: `@njit` kernels for vec3 math, intersections, and color conversion (1.4-2x speedup)
 - **Compiled backend**: the whole path tracer in native multi-threaded code (hundreds of times faster)
@@ -37,6 +38,8 @@ python-ray-tracing/
 │   ├── hit.py               # HitRecord (+ factory), HittableList
 │   ├── materials.py         # Lambertian, Metal, Dielectric
 │   ├── renderer.py          # Recursive ray_color + render loop
+│   ├── lights.py            # LightSampler: finds and samples the lights of a scene
+│   ├── sampling.py          # Light sampling math, shared with the @njit kernels
 │   ├── bvh.py               # Bounding Volume Hierarchy
 │   ├── color.py             # Gamma correction, sRGB conversion
 │   ├── utils.py             # PNG/PPM output
@@ -135,6 +138,7 @@ uv run raytracer render \
 | `--backend`  | `python`             | `python` (scene objects) or `compiled` (native code) |
 | `--workers`  | `1` / all cores      | Worker processes (`python`) or threads (`compiled`) |
 | `--seed`     | random               | Random seed for reproducible renders |
+| `--no-light-sampling` | enabled     | Find lights only by chance (noisier) |
 | `--json-log` | plain text            | Structured JSON log output         |
 
 ### Python API
@@ -160,7 +164,7 @@ save_png(image_array=image, path="data/my_render.png")
 |-----------------|----------------------------------------------------------|
 | `shape_gallery` | All primitives: sphere, cylinder, cube, tetrahedron, plane |
 | `three_spheres` | Three material types on checker ground: diffuse, metal, glass |
-| `cornell_box`   | Cornell box with colored walls, ceiling light panel, and two cubes (noisy: use 500+ spp with `--backend compiled`) |
+| `cornell_box`   | Cornell box with colored walls, ceiling light panel, and two cubes (try `--backend compiled --spp 500`) |
 | `random_spheres`| 400+ random spheres (RTIOW finale scene, uses DOF)      |
 
 ## Architecture
@@ -206,15 +210,29 @@ Render times at 8 spp and depth 15 (160x90, Cornell box 160x160) on a 24-thread 
 
 | Scene            | `--numba` | `compiled`, 1 thread | `compiled`, 24 threads |
 |------------------|-----------|----------------------|------------------------|
-| `shape_gallery`  | 2.7 s     | 0.13 s               | 0.012 s                |
-| `three_spheres`  | 6.3 s     | 0.27 s               | 0.023 s                |
-| `cornell_box`    | 32.5 s    | 1.8 s                | 0.10 s                 |
-| `random_spheres` | 10.8 s    | 0.24 s               | 0.022 s                |
+| `shape_gallery`  | 2.7 s     | 0.048 s              | 0.005 s                |
+| `three_spheres`  | 6.5 s     | 0.10 s               | 0.009 s                |
+| `cornell_box`    | 65 s      | 1.6 s                | 0.11 s                 |
+| `random_spheres` | 10.6 s    | 0.10 s               | 0.016 s                |
 
 - The first run also compiles the code (about 7 seconds), then uses the disk cache.
 - All built-in shapes, materials and textures are supported. Custom subclasses raise a `TypeError`: use the `python` backend for those.
 - The two backends use different random streams, so with the same seed their images match up to sampling noise, not pixel by pixel.
 - `--numba` has no effect on this backend, which is always compiled.
+
+## Light Sampling
+
+A randomly scattered ray rarely hits a small light, which makes the image very noisy. So at each diffuse bounce the renderer also aims a ray at a random point of a random light (*next event estimation*). The two ways of reaching a light are combined with *multiple importance sampling*: each is weighted by how likely it was to find that direction, so nothing is counted twice and the expected image does not change.
+
+Error on the Cornell box with the compiled backend (RMS on 8-bit values, against a 4000 spp render, 120x120):
+
+| Samples per pixel | By chance only  | With light sampling |
+|-------------------|-----------------|---------------------|
+| 25                | 48.9 (0.08 s)   | 8.7 (0.21 s)        |
+| 100               | 21.7 (0.31 s)   | 4.6 (0.74 s)        |
+| 400               | 10.4 (1.30 s)   | 2.4 (3.11 s)        |
+
+Emissive spheres, cubes, triangles and meshes are sampled. Emissive planes and cylinders still work, but are found only by chance. Scenes without lights are unaffected. Use `--no-light-sampling` or `render(..., light_sampling=False)` to compare.
 
 ## Parallel Rendering
 

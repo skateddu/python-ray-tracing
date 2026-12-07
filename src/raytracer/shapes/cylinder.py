@@ -212,6 +212,7 @@ class Cylinder(Hittable):
             ray=ray,
             outward_normal=vec3(x=nx, y=ny, z=nz),
             material=self.material,
+            shape=self,
             u=u,
             v=v,
         )
