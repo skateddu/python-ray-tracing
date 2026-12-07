@@ -57,3 +57,12 @@ def test_compiled_backend_rejects_no_bvh(capsys) -> None:
     with pytest.raises(SystemExit):
         main(["render", "--backend", "compiled", "--no-bvh"])
     assert "--no-bvh" in capsys.readouterr().err
+
+
+def test_no_light_sampling_option_changes_lit_scenes(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = ["render", "--scene", "cornell_box", "--backend", "compiled", "--width", "16"]
+    args += ["--spp", "2", "--seed", "0"]
+    main([*args, "--output", "on.png"])
+    main([*args, "--no-light-sampling", "--output", "off.png"])
+    assert (tmp_path / "on.png").read_bytes() != (tmp_path / "off.png").read_bytes()

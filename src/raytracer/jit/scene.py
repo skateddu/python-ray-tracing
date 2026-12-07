@@ -13,12 +13,10 @@ from typing import NamedTuple
 import numpy as np
 
 from raytracer.base import Hittable, Material
-from raytracer.bvh import BVHNode
-from raytracer.hit import HittableList
+from raytracer.lights import collect_shapes, is_sampled_light
 from raytracer.materials import Dielectric, DiffuseLight, Lambertian, Metal
 from raytracer.shapes.cube import Cube
 from raytracer.shapes.cylinder import Cylinder
-from raytracer.shapes.mesh import TriangleMesh
 from raytracer.shapes.plane import Plane
 from raytracer.shapes.sphere import Sphere
 from raytracer.shapes.triangle import Triangle
@@ -58,6 +56,10 @@ class SceneData(NamedTuple):
         cylinder ``center(3) axis(3) u_axis(3) v_axis(3) radius half_height height``.
     shape_material : np.ndarray
         Material index per shape.
+    shape_is_light : np.ndarray
+        True for shapes listed in ``light_shapes``.
+    light_shapes : np.ndarray
+        Indices of the lights to sample directly (empty disables sampling).
     bounded_count : int
         Number of shapes in the BVH; the remaining ones are tested linearly.
     node_min, node_max : np.ndarray
@@ -92,6 +94,8 @@ class SceneData(NamedTuple):
     shape_kind: np.ndarray
     shape_params: np.ndarray
     shape_material: np.ndarray
+    shape_is_light: np.ndarray
+    light_shapes: np.ndarray
     bounded_count: int
     node_min: np.ndarray
     node_max: np.ndarray
@@ -120,29 +124,6 @@ def _unsupported(obj: object) -> TypeError:
 def _float_table(rows: list[np.ndarray], columns: int) -> np.ndarray:
     """Stack rows into a float64 table that keeps its column count when empty."""
     return np.array(rows, dtype=np.float64).reshape(-1, columns)
-
-
-def _collect_shapes(world: Hittable) -> list[Hittable]:
-    """Flatten nested lists, BVHs and meshes into a list of primitive shapes."""
-    shapes: list[Hittable] = []
-    pending: list[Hittable | None] = [world]
-    while pending:
-        obj = pending.pop()
-        if obj is None:
-            continue
-        if type(obj) is HittableList:
-            pending.extend(reversed(obj.objects))
-        elif type(obj) is BVHNode:
-            pending.extend(reversed(obj._unbounded))
-            # Single-object nodes store the same child twice
-            if obj.right is not obj.left:
-                pending.append(obj.right)
-            pending.append(obj.left)
-        elif type(obj) is TriangleMesh:
-            pending.append(obj._bvh)
-        else:
-            shapes.append(obj)
-    return shapes
 
 
 def _encode_shape(shape: Hittable) -> tuple[int, np.ndarray]:
@@ -282,13 +263,15 @@ class _SurfaceTables:
         return index
 
 
-def compile_scene(world: Hittable) -> SceneData:
+def compile_scene(world: Hittable, light_sampling: bool = True) -> SceneData:
     """Convert a scene into flat arrays, building a new BVH over its shapes.
 
     Parameters
     ----------
     world : Hittable
         Scene geometry: any nesting of lists, BVHs, meshes and built-in shapes.
+    light_sampling : bool
+        Whether to list the lights for direct sampling.
 
     Returns
     -------
@@ -300,7 +283,7 @@ def compile_scene(world: Hittable) -> SceneData:
     TypeError
         If the scene contains a custom shape, material or texture type.
     """
-    shapes = _collect_shapes(world)
+    shapes = collect_shapes(world)
     encoded = [_encode_shape(shape) for shape in shapes]
 
     boxes = [shape.bounding_box() for shape in shapes]
@@ -315,6 +298,9 @@ def compile_scene(world: Hittable) -> SceneData:
 
     tables = _SurfaceTables()
     shape_material = [tables.add_material(shapes[i].material) for i in order]
+    shape_is_light = np.array(
+        [light_sampling and is_sampled_light(shapes[i]) for i in order], dtype=np.bool_
+    )
     links = np.array(builder.links, dtype=np.int64).reshape(-1, 4)
     images = [np.zeros((0, 3), dtype=np.float32), *tables.images]
 
@@ -322,6 +308,8 @@ def compile_scene(world: Hittable) -> SceneData:
         shape_kind=np.array([encoded[i][0] for i in order], dtype=np.int64),
         shape_params=_float_table([encoded[i][1] for i in order], columns=SHAPE_PARAM_COUNT),
         shape_material=np.array(shape_material, dtype=np.int64),
+        shape_is_light=shape_is_light,
+        light_shapes=np.flatnonzero(shape_is_light).astype(np.int64),
         bounded_count=len(bounded),
         node_min=_float_table(builder.node_min, columns=3),
         node_max=_float_table(builder.node_max, columns=3),

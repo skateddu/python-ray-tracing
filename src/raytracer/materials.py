@@ -15,6 +15,7 @@ from raytracer.vec3 import (
     Vec3,
     dot,
     is_near_zero,
+    length,
     normalize,
     random_in_unit_sphere,
     random_unit_vector,
@@ -56,6 +57,11 @@ class Lambertian(Material):
         scattered_ray = Ray(origin=record.point, direction=scatter_direction)
         attenuation = self.texture.value(u=record.u, v=record.v, point=record.point)
         return (attenuation, scattered_ray)
+
+    def scattering_pdf(self, record: HitRecord, direction: Vec3) -> float:
+        """Return the cosine-weighted density ``cos(theta) / pi``."""
+        cosine = dot(a=record.normal, b=direction) / length(v=direction)
+        return max(0.0, cosine) / math.pi
 
 
 class Metal(Material):

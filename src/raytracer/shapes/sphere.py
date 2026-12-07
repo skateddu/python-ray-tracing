@@ -2,6 +2,9 @@
 
 import math
 
+import numpy as np
+
+from raytracer import sampling
 from raytracer.aabb import AABB
 from raytracer.base import Hittable, Material
 from raytracer.hit import HitRecord
@@ -60,6 +63,8 @@ def _sphere_intersect_t_python(
 
 
 _sphere_intersect_t = select("sphere_intersect_t", _sphere_intersect_t_python)
+_sphere_sample_direction = select("sphere_sample_direction", sampling.sphere_sample_direction)
+_sphere_direction_pdf = select("sphere_direction_pdf", sampling.sphere_direction_pdf)
 
 
 class Sphere(Hittable):
@@ -74,6 +79,8 @@ class Sphere(Hittable):
     material : Material | None
         Material assigned to this sphere.
     """
+
+    is_samplable = True
 
     def __init__(self, center: Vec3, radius: float, material: Material | None = None) -> None:
         """Initialize with center position, radius, and optional material."""
@@ -116,9 +123,20 @@ class Sphere(Hittable):
             ray=ray,
             outward_normal=outward_normal,
             material=self.material,
+            shape=self,
             u=phi / (2.0 * math.pi),
             v=theta / math.pi,
         )
+
+    def sample_direction(self, origin: Vec3, rng: np.random.Generator) -> Vec3:
+        """Choose a random direction from a point toward this sphere."""
+        r1, r2 = rng.random(size=2)
+        x, y, z = _sphere_sample_direction(origin, self.center, self.radius, r1, r2)
+        return vec3(x=x, y=y, z=z)
+
+    def direction_pdf(self, ray: Ray, record: HitRecord) -> float:
+        """Return the density of ``sample_direction`` for a ray hitting this sphere."""
+        return _sphere_direction_pdf(ray.origin, self.center, self.radius)
 
     def bounding_box(self) -> AABB:
         """Return the axis-aligned bounding box enclosing this sphere.

@@ -95,6 +95,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     render_parser.add_argument(
+        "--no-light-sampling",
+        action="store_true",
+        default=False,
+        help="Find lights only by chance instead of aiming rays at them (noisier)",
+    )
+    render_parser.add_argument(
         "--seed",
         type=_seed,
         default=None,
@@ -169,6 +175,7 @@ def main(argv: list[str] | None = None) -> None:
             rng=np.random.default_rng(args.seed),
             workers=args.workers,
             backend=args.backend,
+            light_sampling=not args.no_light_sampling,
         )
 
         OUTPUT_DIR.mkdir(exist_ok=True)
