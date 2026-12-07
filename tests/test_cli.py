@@ -4,6 +4,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
+from raytracer import cli
 from raytracer.cli import main
 from raytracer.utils import save_ppm
 
@@ -32,10 +33,12 @@ def test_render_one_pixel_wide_image(tmp_path, monkeypatch) -> None:
     assert Image.open(tmp_path / "tiny.png").size == (1, 1)
 
 
-def test_seed_makes_render_reproducible(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("backend", ["python", "compiled"])
+def test_seed_makes_render_reproducible(tmp_path, monkeypatch, backend) -> None:
     monkeypatch.chdir(tmp_path)
+    args = ["render", "--backend", backend, "--width", "8", "--spp", "1"]
     for name, seed in (("a.png", "7"), ("b.png", "7"), ("c.png", "8")):
-        main(["render", "--width", "8", "--spp", "1", "--seed", seed, "--output", name])
+        main([*args, "--seed", seed, "--output", name])
     first, same, different = ((tmp_path / f"{n}.png").read_bytes() for n in "abc")
     assert first == same
     assert first != different
@@ -47,16 +50,38 @@ def test_negative_seed_is_rejected(capsys) -> None:
     assert "non-negative" in capsys.readouterr().err
 
 
-def test_compiled_backend_renders(tmp_path, monkeypatch) -> None:
+def test_compiled_backend_is_the_default(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    main(["render", "--backend", "compiled", "--width", "16", "--spp", "1", "--output", "c.png"])
-    assert Image.open(tmp_path / "c.png").size == (16, 9)
+    args = ["render", "--width", "16", "--spp", "1", "--seed", "0"]
+    main([*args, "--output", "default.png"])
+    for backend in ("compiled", "python"):
+        main([*args, "--backend", backend, "--output", f"{backend}.png"])
+    default, compiled, python = (
+        (tmp_path / f"{name}.png").read_bytes() for name in ("default", "compiled", "python")
+    )
+    assert default == compiled
+    assert default != python
 
 
-def test_compiled_backend_rejects_no_bvh(capsys) -> None:
+def test_no_bvh_requires_python_backend(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = ["render", "--no-bvh", "--width", "4", "--spp", "1", "--output", "out.png"]
     with pytest.raises(SystemExit):
-        main(["render", "--backend", "compiled", "--no-bvh"])
-    assert "--no-bvh" in capsys.readouterr().err
+        main(args)
+    assert "--backend python" in capsys.readouterr().err
+    main([*args, "--backend", "python"])
+    assert (tmp_path / "out.png").exists()
+
+
+@pytest.mark.parametrize(("backend", "warns"), [("compiled", True), ("python", False)])
+def test_numba_flag_warns_if_it_has_no_effect(tmp_path, monkeypatch, backend, warns) -> None:
+    monkeypatch.chdir(tmp_path)
+    warnings = []
+    monkeypatch.setattr(cli.logger, "warning", warnings.append)
+    monkeypatch.setenv("RAYTRACER_USE_NUMBA", "0")  # restored after the test
+    args = ["--numba", "render", "--backend", backend, "--width", "4", "--spp", "1"]
+    main([*args, "--output", "out.png"])
+    assert any("--numba" in message for message in warnings) == warns
 
 
 def test_no_light_sampling_option_changes_lit_scenes(tmp_path, monkeypatch) -> None:
