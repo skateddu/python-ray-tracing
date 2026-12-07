@@ -79,21 +79,20 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-bvh",
         action="store_true",
         default=False,
-        help="Disable BVH acceleration (python backend only, default: BVH enabled)",
+        help="Disable BVH acceleration (requires --backend python, default: BVH enabled)",
     )
     render_parser.add_argument(
         "--workers",
         type=int,
         default=None,
-        help="Worker processes (python backend, default: 1) or threads (compiled, default: all)",
+        help="Threads (compiled backend, default: all) or processes (python, default: 1)",
     )
     render_parser.add_argument(
         "--backend",
         choices=["python", "compiled"],
-        default="python",
-        help="Render loop: readable Python objects or fully compiled (default: python)",
+        default="compiled",
+        help="Render loop: fully compiled or readable Python objects (default: compiled)",
     )
-
     render_parser.add_argument(
         "--no-light-sampling",
         action="store_true",
@@ -122,7 +121,8 @@ def main(argv: list[str] | None = None) -> None:
     """
     args_list = sys.argv[1:] if argv is None else list(argv)
 
-    if "--numba" in args_list:
+    use_numba = "--numba" in args_list
+    if use_numba:
         os.environ["RAYTRACER_USE_NUMBA"] = "1"
         args_list = [arg for arg in args_list if arg != "--numba"]
 
@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(args_list)
 
     if args.command == "render" and args.backend == "compiled" and args.no_bvh:
-        parser.error("--no-bvh is not supported by the compiled backend")
+        parser.error("--no-bvh is not supported by the compiled backend, add --backend python")
 
     setup_logging(is_json=args.json_log)
 
@@ -158,8 +158,11 @@ def main(argv: list[str] | None = None) -> None:
 
         camera, world = registry[args.scene]()
 
-        # The compiled backend builds its own array-based BVH
-        if args.backend == "python" and not args.no_bvh:
+        if args.backend == "compiled":
+            if use_numba:
+                logger.warning("--numba only affects --backend python, ignoring it")
+            logger.info("The first run also compiles the code, which takes a few seconds")
+        elif not args.no_bvh:  # the compiled backend builds its own array-based BVH
             logger.info("Building BVH for %d objects...", len(world.objects))
             world = BVHNode(objects=world.objects)
 

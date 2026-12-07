@@ -109,11 +109,11 @@ uv run raytracer list-scenes
 # Render a scene
 uv run raytracer render --scene three_spheres
 
-# Render with the compiled backend (fastest)
-uv run raytracer render --scene random_spheres --backend compiled
+# Use the readable Python render loop instead of the compiled one (much slower)
+uv run raytracer render --scene three_spheres --backend python
 
 # Python render loop with Numba kernels (1.4-2x faster)
-uv run raytracer --numba render --scene three_spheres
+uv run raytracer --numba render --scene three_spheres --backend python
 
 # JSON log output
 uv run raytracer --json-log render --scene shape_gallery
@@ -136,10 +136,10 @@ uv run raytracer render \
 | `--spp`      | `25`                 | Samples per pixel (antialiasing)   |
 | `--depth`    | `15`                 | Max ray bounce depth               |
 | `--output`   | `data/<scene>.png`   | Output file path (`.ppm` writes PPM, otherwise PNG) |
-| `--no-bvh`   | BVH enabled          | Disable BVH acceleration (`python` backend only) |
-| `--numba`    | disabled             | Enable Numba JIT (before `render`) |
-| `--backend`  | `python`             | `python` (scene objects) or `compiled` (native code) |
-| `--workers`  | `1` / all cores      | Worker processes (`python`) or threads (`compiled`) |
+| `--no-bvh`   | BVH enabled          | Disable BVH acceleration (requires `--backend python`) |
+| `--numba`    | disabled             | Numba kernels for `--backend python` (before `render`) |
+| `--backend`  | `compiled`           | `compiled` (native code) or `python` (scene objects) |
+| `--workers`  | all cores / `1`      | Threads (`compiled`) or worker processes (`python`) |
 | `--seed`     | random               | Random seed for reproducible renders |
 | `--no-light-sampling` | enabled     | Find lights only by chance (noisier) |
 | `--json-log` | plain text            | Structured JSON log output         |
@@ -167,9 +167,9 @@ save_png(image_array=image, path="data/my_render.png")
 |-----------------|----------------------------------------------------------|
 | `shape_gallery` | All primitives: sphere, cylinder, cube, tetrahedron, plane |
 | `three_spheres` | Three material types on checker ground: diffuse, metal, glass |
-| `cornell_box`   | Cornell box with colored walls, ceiling light panel, and two cubes (try `--backend compiled --spp 500`) |
+| `cornell_box`   | Cornell box with colored walls, ceiling light panel, and two cubes (try `--spp 500`) |
 | `random_spheres`| 400+ random spheres (RTIOW finale scene, uses DOF)      |
-| `mesh_gallery`  | One OBJ mesh three times: flat faces, smooth shading, gold metal (try `--backend compiled --spp 200`) |
+| `mesh_gallery`  | One OBJ mesh three times: flat faces, smooth shading, gold metal (try `--spp 200`) |
 
 ## Architecture
 
@@ -198,7 +198,7 @@ graph LR
 
 ## Numba Acceleration
 
-The `--numba` flag (or `RAYTRACER_USE_NUMBA=1` environment variable) replaces hot-path functions with `@njit`-compiled versions:
+The `--numba` flag (or `RAYTRACER_USE_NUMBA=1` environment variable) replaces hot-path functions of the `python` backend with `@njit`-compiled versions:
 
 - **Vec3 math**: `dot`, `cross`, `normalize`, `reflect`, `refract`, `length`, `length_squared`
 - **Intersection kernels**: `sphere_intersect_t`, `triangle_intersect`, `aabb_hit_check`, `plane_intersect_t`, `cube_intersect`, `cylinder_intersect`
@@ -224,7 +224,9 @@ Files without normals are rendered with flat faces. The `mesh_gallery` scene sho
 
 ## Compiled Backend
 
-With `--numba` only the individual math functions are compiled: recursion, BVH traversal and scene objects stay in Python, and so does most of the time. `--backend compiled` (or `render(..., backend="compiled")`) converts the scene to flat NumPy arrays and runs the complete loop in native code, parallelized over rows with `prange`.
+With `--numba` only the individual math functions are compiled: recursion, BVH traversal and scene objects stay in Python, and so does most of the time. The compiled backend converts the scene to flat NumPy arrays and runs the complete loop in native code, parallelized over rows with `prange`.
+
+It is the default on the command line. In the Python API the default is still `python`, which also accepts custom types: use `render(..., backend="compiled")`.
 
 Render times at 8 spp and depth 15 (160x90, Cornell box 160x160) on a 24-thread Windows PC:
 
@@ -238,7 +240,7 @@ Render times at 8 spp and depth 15 (160x90, Cornell box 160x160) on a 24-thread 
 - The first run also compiles the code (about 7 seconds), then uses the disk cache.
 - All built-in shapes, materials and textures are supported. Custom subclasses raise a `TypeError`: use the `python` backend for those.
 - The two backends use different random streams, so with the same seed their images match up to sampling noise, not pixel by pixel.
-- `--numba` has no effect on this backend, which is always compiled.
+- `--numba` has no effect on this backend, which is always compiled, and prints a warning.
 
 ## Light Sampling
 
@@ -258,12 +260,11 @@ Emissive spheres, cubes, triangles and meshes are sampled. Emissive planes and c
 
 This section describes the `python` backend; the `compiled` one uses threads, on all cores by default.
 
-
 The `--workers N` flag renders image rows in parallel over `N` worker processes (`concurrent.futures.ProcessPoolExecutor`). Rows are handed out dynamically, so expensive regions don't leave other workers idle. Each row has its own statistically independent random stream, so a given `--seed` produces the same image for any number of workers. It composes with `--numba`: Numba speeds up the work done *per core*, `--workers` scales *across cores* — the two multiply.
 
 ```bash
-uv run raytracer render --scene random_spheres --width 800 --spp 100 --workers 4
-uv run raytracer --numba render --scene random_spheres --width 800 --spp 100 --workers 4
+uv run raytracer render --backend python --scene random_spheres --width 800 --spp 100 --workers 4
+uv run raytracer --numba render --backend python --scene random_spheres --width 800 --spp 100 --workers 4
 ```
 
 Default is `--workers 1` (sequential). Each worker process pays a fixed startup cost (new interpreter, reimporting numpy/numba/PIL), so for small or fast renders that overhead can outweigh the benefit — `--workers` is an explicit opt-in, not an automatic default.
